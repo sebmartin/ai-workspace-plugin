@@ -1945,7 +1945,11 @@ class TestStars:
 class TestUnreadableIndex:
     BROKEN = "this line is not an entry"
 
-    @pytest.mark.parametrize("kind", ["todos", "sessions"])
+    @pytest.mark.parametrize("kind,retired", [
+        ("todos", False), ("sessions", False), ("decisions", False),
+        ("artifacts", False), ("todos", True), ("decisions", True),
+        ("artifacts", True),
+    ])
     @pytest.mark.parametrize("call", [
         lambda ws, i: add_todo(ws, "t", "New", "./s.md"),
         lambda ws, i: retire_todo(ws, "t", i, "done"),
@@ -1959,12 +1963,12 @@ class TestUnreadableIndex:
         lambda ws, i: star_artifact(ws, "t", "20260101-x", "when needed"),
     ])
     def test_every_write_tool_refuses_a_damaged_index_and_writes_nothing(
-            self, tmp_path, kind, call):
+            self, tmp_path, kind, retired, call):
         d = _thread(tmp_path)
         ws = str(tmp_path)
         i = _reply(add_todo(ws, "t", "Old", "./s.md"))["id"]
         (d / "artifacts" / "x.md").write_text("x\n")
-        path = idx.index_path(d, kind)
+        path = idx.index_path(d, kind, retired)
         if kind == "sessions":
             path.write_text("- 20260101-s [S](./sessions/20260101-s.md)\n")
         with path.open("a") as f:

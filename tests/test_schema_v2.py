@@ -1092,3 +1092,32 @@ class TestMemoryBudget:
         before = (d / "memory.md").read_bytes()
         out = v2.compose(d, "t")
         assert (d / "memory.md").read_bytes() == before and "LAST" in out
+
+
+class TestEntriesInsideARule:
+    """A `---` pair is skipped only when it is the legacy `windows:` block."""
+
+    def _write(self, tmp_path, text):
+        path = idx.index_path(tmp_path, "todos")
+        path.write_text(text)
+        return path
+
+    def test_entries_between_rules_are_refused_not_dropped(self, tmp_path):
+        path = self._write(
+            tmp_path,
+            "---\n- 20261101-a:started [A](./todos/a.md)\n"
+            "- 20261102-b:started [B](./todos/b.md)\n---\n"
+            "- 20261103-c:next [C](./todos/c.md)\n")
+        with pytest.raises(idx.Unreadable) as e:
+            idx.read(tmp_path, "todos")
+        assert [n for n, _ in e.value.lines] == [1, 4]
+        assert path.read_text().count("started") == 2
+
+    def test_an_entry_inside_a_legacy_block_is_refused(self, tmp_path):
+        self._write(
+            tmp_path,
+            "---\nwindows:\n  next_steps: [20261101-a]\n"
+            "- 20261101-a:started [A](./todos/a.md)\n---\n")
+        with pytest.raises(idx.Unreadable) as e:
+            idx.read(tmp_path, "todos")
+        assert [n for n, _ in e.value.lines] == [4]

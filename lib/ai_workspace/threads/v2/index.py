@@ -179,6 +179,7 @@ def index_path(thread_dir: Path, kind: str, retired: bool = False) -> Path:
 # Matched with a pattern rather than read with a YAML parser because one real
 # block is indented with a tab, which no parser accepts, and because the block
 # is the only thing in it anything still wants.
+_LEGACY_BLOCK_LINE = re.compile(r"^\s*(---|windows:\s*|next_steps:\s*\[[^\]]*\]\s*)$")
 _LEGACY_WINDOW = re.compile(r"(?m)^\s*next_steps:\s*\[([^\]]*)\]")
 
 
@@ -241,13 +242,23 @@ def read(thread_dir: Path, kind: str, retired: bool = False) -> list[Entry]:
     if kind in ORDERED and not retired and lines and lines[0].strip() == "---":
         for n, line in enumerate(lines[1:], 2):
             if line.strip() == "---":
-                skip_to = n
+                # Only a block of the legacy shape is skipped; any other
+                # `---` pair holds lines that must be checked like the rest.
+                if any(_LEGACY_BLOCK_LINE.match(x) and "windows:" in x
+                       for x in lines[1:n - 1]):
+                    skip_to = n
                 break
     live_todos = kind in ORDERED and not retired
     entries = []
     bad: list[tuple[int, str]] = []
     for n, line in enumerate(lines, 1):
-        if n <= skip_to or not line.strip():
+        if not line.strip():
+            continue
+        if n <= skip_to:
+            # Inside the legacy block only its own lines are tolerated, so an
+            # entry placed between rules is refused rather than dropped.
+            if not _LEGACY_BLOCK_LINE.match(line):
+                bad.append((n, line))
             continue
         hit = _LINE_RE.match(line)
         if not hit:
