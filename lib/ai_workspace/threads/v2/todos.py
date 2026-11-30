@@ -48,11 +48,20 @@ def signals(before: list[Entry], after: list[Entry]) -> dict:
     `next_empty` is true on the change that leaves it with nothing. Reported on
     every change past the line, the count would be ignored by the twentieth
     call, so one report is enough. Either, both or neither key.
+
+    `next_empty` stays quiet when every todo that left `next` was started,
+    since starting one means mark it and stop rather than ask what is next,
+    and when the backlog is empty, since there is nothing to groom. Resume
+    flags an empty `next` on the same backlog condition.
     """
     out: dict = {}
     if not crowded(before) and (count := crowded(after)):
         out["next"] = count
-    if any(e.state == NEXT for e in before) and not any(e.state == NEXT for e in after):
+    was_next = {e.id for e in before if e.state == NEXT}
+    started = {e.id for e in after if e.state == STARTED}
+    if (was_next and not any(e.state == NEXT for e in after)
+            and not was_next <= started
+            and any(e.state == BACKLOG for e in after)):
         out["next_empty"] = True
     return out
 

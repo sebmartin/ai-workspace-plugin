@@ -823,6 +823,25 @@ class TestNextSignals:
         n = _add(ws, "N3", state="next")
         assert _reply(order_todos(ws, "t", [n], f"before:{b}"))["next_empty"] is True
 
+    def test_starting_the_last_next_todo_is_quiet(self, tmp_path):
+        _thread(tmp_path)
+        ws = str(tmp_path)
+        _add(ws, "B")
+        n = _add(ws, "N", state="next")
+        assert "next_empty" not in _reply(set_todo_state(ws, "t", n, "started"))
+        s = _add(ws, "S", state="started")
+        n = _add(ws, "N2", state="next")
+        assert "next_empty" not in _reply(order_todos(ws, "t", [n], f"after:{s}"))
+
+    def test_emptying_next_with_an_empty_backlog_is_quiet(self, tmp_path):
+        _thread(tmp_path)
+        ws = str(tmp_path)
+        _add(ws, "P", state="parked")
+        n = _add(ws, "N", state="next")
+        assert "next_empty" not in _reply(retire_todo(ws, "t", n, "done"))
+        n = _add(ws, "N2", state="next")
+        assert "next_empty" not in _reply(set_todo_state(ws, "t", n, "parked"))
+
     def test_a_change_with_next_already_empty_is_quiet(self, tmp_path):
         _thread(tmp_path)
         ws = str(tmp_path)
