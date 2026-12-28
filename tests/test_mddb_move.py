@@ -419,3 +419,26 @@ def test_a_move_without_hard_links_that_fails_leaves_no_target(storage, root, mo
     with pytest.raises(OSError, match="failed"):
         storage.move("w/a.md", "w/new/b.md", version)
     assert tree(root) == {"a.md": b"a\n"}
+
+
+def test_a_move_without_hard_links_that_reports_a_failure_it_did(
+    lock_kind, storage, root, monkeypatch
+):
+    """A network file system can do the rename and lose the reply."""
+
+    def no_links(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EPERM, "no hard links here")
+
+    rename = os.rename
+
+    def rename_then_fail(source: Path, target: Path) -> None:
+        rename(source, target)
+        raise OSError(errno.EIO, "no reply")
+
+    (root / "a.md").write_bytes(b"mine\n")
+    version = storage.read("w/a.md").version
+    monkeypatch.setattr(os, "link", no_links)
+    monkeypatch.setattr(os, "rename", rename_then_fail)
+    with pytest.raises(OSError, match="no reply"):
+        storage.move("w/a.md", "w/new/b.md", version)
+    assert tree(root) == {"new": None, "new/b.md": b"mine\n"}

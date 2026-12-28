@@ -603,15 +603,21 @@ def _overwrite(file: BinaryIO, data: bytes) -> None:
 def _discard(path: Path, file: BinaryIO) -> None:
     """Remove a new document that could not be written, while it is locked.
 
-    Errors are left alone, for the one that stopped the write to be raised.
+    It is left if `path` no longer names it: a rename over it can take effect and
+    still report a failure, and what is there then may be the only copy. Errors
+    are left alone, for the one that stopped the write to be raised.
     """
+    ours = False
+    with suppress(OSError):  # if it can't be told, leave what is there
+        ours = _still_named(path, file)
     # A lock in memory outlasts the file, and Windows can't remove an open one.
     # Any other lock ends when the file is closed.
     if in_memory():
         with suppress(OSError):
             file.close()
-    with suppress(OSError):
-        path.unlink()
+    if ours:
+        with suppress(OSError):
+            path.unlink()
 
 
 def _still_named(path: Path, file: BinaryIO) -> bool:
