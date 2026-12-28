@@ -72,7 +72,11 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
             # The line each field starts on, taken before any of them goes.
             starts = _starts(mapping)
             removed = {name for name, value in given.items() if value is None}
-            parts = getattr(mapping, merge_attrib, [])
+            # Older releases of ruamel.yaml give each part with its position.
+            parts = [
+                part[1] if isinstance(part, tuple) else part
+                for part in getattr(mapping, merge_attrib, [])
+            ]
             merged = any(name in part for part in parts for name in removed)
             for name, value in given.items():
                 _detach_comments(mapping, name, value)
