@@ -38,8 +38,8 @@ _BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
 def walk(places: Workspaces, key: str) -> Iterator[tuple[str, Path]]:
     """The documents at and under `key`, in name order, as keys and paths.
 
-    Below `key`, names starting with a dot, `node_modules`, folders that can't
-    be read and links other than the `links` folders are left out. A `key`
+    Below `key`, names starting with a dot, `node_modules`, links other than
+    the `links` folders, and whatever can't be read are left out. A `key`
     with neither a document nor a folder is `NOT_FOUND`.
     """
     key = places.normalise(key)
@@ -64,9 +64,13 @@ def _walk_folder(places: Workspaces, key: str, folder: Path) -> Iterator[tuple[s
         child = f"{key}/{entry.name}"
         if (entry.is_symlink() or entry.is_junction()) and not places.is_link(child):
             continue
-        if entry.is_dir():
+        try:  # these follow a link, which may loop or lead somewhere closed
+            is_folder, is_file = entry.is_dir(), entry.is_file()
+        except OSError:
+            continue
+        if is_folder:
             yield from _walk_folder(places, child, Path(entry.path))
-        elif entry.is_file():
+        elif is_file:
             yield child, Path(entry.path)
 
 

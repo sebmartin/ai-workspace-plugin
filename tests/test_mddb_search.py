@@ -6,7 +6,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from mddb import Found, GrepLine, GrepResult, LocalFiles
+from mddb import Found, GrepLine, GrepResult, LocalFiles, local
+from mddb import search as search_module
 from mddb.search import matches_glob
 
 
@@ -91,6 +92,67 @@ def test_searches_follow_only_the_linked_folders(
         for path in ("w/out", "w/file.md"):
             with refused("OUTSIDE"):
                 search(storage, path)
+
+
+def test_searches_leave_out_a_folder_that_cannot_be_read(
+    storage, root: Path, monkeypatch: pytest.MonkeyPatch
+):
+    put(root, "closed/a.md")
+    put(root, "b.md")
+    scandir = os.scandir
+
+    # Not chmod, which root and Windows ignore.
+    def deny(folder: Path):
+        if folder.name == "closed":
+            raise PermissionError(folder)
+        return scandir(folder)
+
+    monkeypatch.setattr(os, "scandir", deny)
+
+    assert globbed(storage, "w") == ["w/b.md"]
+    assert grepped(storage, "w") == ["w/b.md"]
+
+
+def test_grep_leaves_out_a_document_that_cannot_be_opened(
+    storage, root: Path, monkeypatch: pytest.MonkeyPatch
+):
+    put(root, "a.md")
+    put(root, "b.md")
+
+    def deny(path: Path, mode: str):
+        if path.name == "a.md":
+            raise PermissionError(path)
+        return open(path, mode)
+
+    monkeypatch.setattr(search_module, "open", deny, raising=False)
+
+    assert grepped(storage, "w") == ["w/b.md"]
+
+
+def test_searches_leave_out_a_document_gone_since_the_walk(
+    storage, root: Path, monkeypatch: pytest.MonkeyPatch
+):
+    def remove_then_match(relative: str, pattern: str) -> bool:
+        if relative == "a.md":
+            (root / "a.md").unlink()
+        return True
+
+    # Both searches match names between finding a document and reading it.
+    monkeypatch.setattr(local, "matches_glob", remove_then_match)
+    put(root, "b.md")
+
+    put(root, "a.md")
+    assert globbed(storage, "w") == ["w/b.md"]
+    put(root, "a.md")
+    assert storage.grep("needle", "w", glob="*").keys == ["w/b.md"]
+
+
+def test_searches_leave_out_a_link_that_cannot_be_followed(storage, root: Path, symlink):
+    put(root, "a.md")
+    symlink(root / "linked", root / "linked")  # a loop
+
+    assert globbed(storage, "w") == ["w/a.md"]
+    assert grepped(storage, "w") == ["w/a.md"]
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="there are no FIFOs here")
