@@ -59,6 +59,8 @@ ai-workspace-plugin/                # Plugin repository
 │       ├── __init__.py             # the API: one function per operation
 │       ├── schema.py               # schema -> module, and the two counters
 │       └── v1/                     # schema 1: the README is the thread
+├── lib/mddb/                       # storage: named documents, read, written and locked. Not used
+│                                   # by the tools yet; imports nothing from ai_workspace
 ├── templates/
 │   ├── AGENTS.md.template          # Workspace instructions, read by both CLIs
 │   ├── CLAUDE.md.template          # One-line "@AGENTS.md" import for Claude
