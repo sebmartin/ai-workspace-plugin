@@ -83,6 +83,27 @@ def test_move_without_hard_links(storage, root, refused, monkeypatch):
     assert tree(root) == {"b.md": b"b\n", "c.md": b"a\n"}
 
 
+def test_a_read_during_a_move_without_hard_links(storage, root, blocked, lock_kind, monkeypatch):
+    def link(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EPERM, "no hard links here")
+
+    rename = os.rename
+    reading = []
+
+    def rename_once_the_read_waits(source: Path, target: Path) -> None:
+        # The new name is an empty file here, locked until the move is done.
+        reading.append(pool.submit(storage.read, "w/b.md"))
+        assert blocked.wait(5)
+        rename(source, target)
+
+    version = storage.write("w/a.md", "mine\n").version
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(os, "rename", rename_once_the_read_waits)
+    with ThreadPoolExecutor() as pool:
+        storage.move("w/a.md", "w/b.md", version)
+        assert reading[0].result(5).content == "mine\n"
+
+
 def test_delete(lock_kind, storage, root):
     version = storage.write("w/a.md", "one\n").version
     storage.delete("w/a.md", version)

@@ -372,7 +372,12 @@ class _Commands(Documents):
         while True:
             try:
                 with self._locked_document(path, "rb", exclusive=False) as (file, _):
-                    return file.read()
+                    data = file.read()
+                    # A move without hard links renames over an empty file it
+                    # made to hold the name. Whoever waited for that one holds
+                    # no document, so look again.
+                    if data or _still_named(path, file):
+                        return data
             except Refused as refused:
                 # Moved while we waited. Look again at what is there now.
                 if refused.code != Code.STALE:
