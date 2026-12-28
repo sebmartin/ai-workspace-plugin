@@ -51,6 +51,17 @@ class Workspaces:
             return real
         raise Refused(Code.OUTSIDE, key)
 
+    def entry(self, key: str) -> Path:
+        """The path of the last name in a key, not followed if it is a symlink.
+
+        The folders above it are resolved, and must be inside the workspace. A
+        workspace folder and its `links` folders are followed.
+        """
+        parts = self.normalise(key).split("/")
+        if len(parts) == 1 or self.is_link("/".join(parts)):
+            return self.path(key)
+        return self.path("/".join(parts[:-1])) / parts[-1]
+
     def is_link(self, key: str) -> bool:
         """Whether a normalised key names one of the `links` folders."""
         parts = key.split("/")

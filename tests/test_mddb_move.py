@@ -70,7 +70,7 @@ def test_move_onto_something(lock_kind, storage, root, refused, to):
 
 
 def test_move_without_hard_links(storage, root, refused, monkeypatch):
-    def link(*args: object) -> None:
+    def link(*args: object, **kwargs: object) -> None:
         raise OSError(errno.EPERM, "no hard links here")
 
     monkeypatch.setattr(os, "link", link)
@@ -147,7 +147,7 @@ def test_a_folder_cannot_move_into_itself(storage, root):
 
 
 def test_another_disk(storage, root, refused, monkeypatch):
-    def cross_device(*args: object) -> None:
+    def cross_device(*args: object, **kwargs: object) -> None:
         raise OSError(errno.EXDEV, "another disk")
 
     (root / "d").mkdir()
@@ -308,6 +308,54 @@ def test_a_failed_create_is_removed_where_open_files_cannot_be(
     with pytest.raises(OSError, match="No space"):
         storage.write("w/new/a.md", "text\n")
     assert tree(root) == {}
+
+
+@pytest.mark.parametrize("command", ["delete", "move", "move_prefix"])
+def test_a_link_goes_or_moves_and_not_what_it_leads_to(storage, root, symlink, command):
+    (root / "real").mkdir()
+    (root / "real/a.md").write_bytes(b"a\n")
+    name = "real" if command == "move_prefix" else "real/a.md"
+    symlink(root / "link", root / name)
+    if command == "delete":
+        storage.delete("w/link", storage.read("w/link").version)
+    elif command == "move":
+        storage.move("w/link", "w/to", storage.read("w/link").version)
+    else:
+        storage.move_prefix("w/link", "w/to")
+    assert not os.path.lexists(root / "link")
+    assert os.path.islink(root / "to") == (command != "delete")
+    assert (root / "real/a.md").read_bytes() == b"a\n"
+
+
+@pytest.mark.parametrize("command", ["move", "move_prefix"])
+def test_a_relative_link_is_not_moved_to_where_it_leads_elsewhere(storage, root, symlink, command):
+    (root / "real").mkdir()
+    (root / "real/a.md").write_bytes(b"a\n")
+    name = "real" if command == "move_prefix" else "real/a.md"
+    symlink(root / "link", name)
+    before = tree(root)
+
+    def move(to: str) -> None:
+        if command == "move":
+            storage.move("w/link", to, storage.read("w/link").version)
+        else:
+            storage.move_prefix("w/link", to)
+
+    with pytest.raises(ValueError, match="relative link"):
+        move("w/new/link")
+    assert tree(root) == before
+
+    move("w/beside")
+    assert os.readlink(root / "beside") == name
+
+
+def test_a_move_onto_a_link_that_leads_nowhere(storage, root, refused, symlink):
+    (root / "a.md").write_bytes(b"a\n")
+    symlink(root / "link.md", root / "gone.md")
+    with refused("EXISTS"):
+        storage.move("w/a.md", "w/link.md", storage.read("w/a.md").version)
+    assert (root / "a.md").read_bytes() == b"a\n"
+    assert not (root / "gone.md").exists()
 
 
 def test_a_move_without_hard_links_never_overwrites(lock_kind, storage, root, refused, monkeypatch):

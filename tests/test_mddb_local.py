@@ -184,6 +184,54 @@ def test_two_threads_from_one_version(lock_kind, storage, root):
         assert (root / name).read_bytes() == winner.encode()
 
 
+def test_the_version_is_checked_once_the_lock_is_had(lock_kind, storage, root, refused, blocked):
+    version = storage.write("w/a.md", "old\n").version
+    with ThreadPoolExecutor() as pool:
+        with storage.hold("w/a.md") as held:
+            waiting = pool.submit(storage.write, "w/a.md", "lost\n", version)
+            assert blocked.wait(5)
+            held.write("w/a.md", "theirs\n", version)
+        with refused("STALE"):
+            waiting.result(5)
+    assert (root / "a.md").read_bytes() == b"theirs\n"
+
+
+# Inserts near the top of a document where no file may grow past `limit` bytes.
+FULL_DISK = """
+import resource
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from mddb import LocalFiles
+
+storage = LocalFiles({"w": Path(sys.argv[2])})
+version = storage.read("w/a.md").version
+limit = int(sys.argv[3])
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+try:
+    storage.insert("w/a.md", "y" * 10_000, 1, version=version)
+except OSError as error:
+    print(error.errno)
+"""
+
+
+def test_a_change_that_cannot_be_written_keeps_the_old_text(root):
+    pytest.importorskip("resource")  # not on Windows
+    old = b"".join(b"line %d\n" % number for number in range(2500))
+    (root / "a.md").write_bytes(old)
+    arguments = [str(LIB), str(root), str(len(old) + 4000)]
+    ran = subprocess.run(
+        [sys.executable, "-c", FULL_DISK, *arguments],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert ran.stdout == f"{errno.EFBIG}\n"
+    assert (root / "a.md").read_bytes() == old
+
+
 def test_two_processes_from_one_version(storage, root):
     storage.write("w/a.md", "start\n")
     texts = ["one\n", "two\n"]
@@ -455,51 +503,3 @@ def test_a_create_that_fails_leaves_nothing(call, lock_kind, storage, root, monk
             storage.write("w/new/a.md", "text\n")
     assert list(root.iterdir()) == []
     storage.write("w/new/a.md", "text\n")
-
-
-# Inserts near the top of a document where no file may grow past `limit` bytes.
-FULL_DISK = """
-import resource
-import sys
-from pathlib import Path
-
-sys.path.insert(0, sys.argv[1])
-from mddb import LocalFiles
-
-storage = LocalFiles({"w": Path(sys.argv[2])})
-version = storage.read("w/a.md").version
-limit = int(sys.argv[3])
-resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
-try:
-    storage.insert("w/a.md", "y" * 10_000, 1, version=version)
-except OSError as error:
-    print(error.errno)
-"""
-
-
-def test_a_change_that_cannot_be_written_keeps_the_old_text(root):
-    pytest.importorskip("resource")  # not on Windows
-    old = b"".join(b"line %d\n" % number for number in range(2500))
-    (root / "a.md").write_bytes(old)
-    arguments = [str(LIB), str(root), str(len(old) + 4000)]
-    ran = subprocess.run(
-        [sys.executable, "-c", FULL_DISK, *arguments],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
-    )
-    assert ran.stdout == f"{errno.EFBIG}\n"
-    assert (root / "a.md").read_bytes() == old
-
-
-def test_the_version_is_checked_once_the_lock_is_had(lock_kind, storage, root, refused, blocked):
-    version = storage.write("w/a.md", "old\n").version
-    with ThreadPoolExecutor() as pool:
-        with storage.hold("w/a.md") as held:
-            waiting = pool.submit(storage.write, "w/a.md", "lost\n", version)
-            assert blocked.wait(5)
-            held.write("w/a.md", "theirs\n", version)
-        with refused("STALE"):
-            waiting.result(5)
-    assert (root / "a.md").read_bytes() == b"theirs\n"

@@ -207,11 +207,17 @@ class Documents(ABC):
         `STALE` as for `write`. It is `EXISTS` if anything is at `to`, the
         document itself included, and never overwrites. It makes the folders it
         needs. A `to` on another disk is `CROSS_DEVICE`.
+
+        A `key` that is a symlink has the link moved, and what it leads to stays.
+        A relative link that would lead elsewhere from `to` raises `ValueError`.
         """
 
     @abstractmethod
     def delete(self, key: str, version: str) -> None:
-        """Remove a document. `STALE` as for `write`."""
+        """Remove a document. `STALE` as for `write`.
+
+        A `key` that is a symlink has the link removed, and what it leads to stays.
+        """
 
     @abstractmethod
     def move_prefix(self, prefix: str, to: str) -> None:
@@ -221,7 +227,7 @@ class Documents(ABC):
         or one of its `links` folders is `OUTSIDE`. A `to` inside `prefix`
         raises `ValueError`. It is `EXISTS` if anything is at `to`, and
         `CROSS_DEVICE` if `to` is on another disk. It makes the folders it
-        needs.
+        needs. A symlink is treated as `move` treats one.
 
         No versions are checked and nothing is locked. Callers who need to keep
         each other out agree on a document in the folder that stands for it,

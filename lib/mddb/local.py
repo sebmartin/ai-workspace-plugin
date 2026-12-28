@@ -146,7 +146,8 @@ class _Commands(Documents):
         return Replaced(version=written.version, merged=written.merged, count=count)
 
     def move(self, key: str, to: str, version: str) -> Written:
-        source, target = self._path(key), self._path(to)
+        source, target = self._entry(key), self._entry(to)
+        _check_link_can_move(source, target)
         with self._current(key, version) as (file, _, on_file), self._folders_for(target):
             if not on_file:
                 file.close()  # Windows can't rename a file that is open
@@ -154,14 +155,14 @@ class _Commands(Documents):
         return Written(version=version)
 
     def delete(self, key: str, version: str) -> None:
-        path = self._path(key)
+        path = self._entry(key)
         with self._current(key, version) as (file, _, on_file):
             if not on_file:
                 file.close()  # Windows can't delete a file that is open
             path.unlink()
 
     def move_prefix(self, prefix: str, to: str) -> None:
-        source, target = self._path(prefix), self._path(to)
+        source, target = self._entry(prefix), self._entry(to)
         if self._places.is_base(source):
             raise Refused(Code.OUTSIDE, prefix)
         if not source.is_dir():
@@ -171,6 +172,7 @@ class _Commands(Documents):
         # A rename would replace an empty folder.
         if os.path.lexists(target):
             raise Refused(Code.EXISTS)
+        _check_link_can_move(source, target)
         with self._folders_for(target), _refusing_renames():
             os.rename(source, target)
 
@@ -299,6 +301,11 @@ class _Commands(Documents):
     def _path(self, key: str) -> Path:
         return self._places.path(key)
 
+    def _entry(self, key: str) -> Path:
+        """The path of the name `key` gives: a symlink there is not followed."""
+        self._path(key)  # refuses what `_path` refuses
+        return self._places.entry(key)
+
     def _folders_for(self, path: Path) -> AbstractContextManager[None]:
         """`_folders_for`, never making the folder that a link should lead to.
 
@@ -377,13 +384,14 @@ class _Commands(Documents):
 
         Yields the open file, its bytes, and what `_locked` yielded.
         """
-        path = self._path(key)
+        path, entry = self._path(key), self._entry(key)
         yielded = False
         try:
             with self._locked_document(path, "r+b", exclusive=True) as (file, on_file):
                 data = file.read()
                 # The file may have been moved or deleted while we waited for it.
-                if not _still_named(path, file) or version_of(data) != version:
+                # By its own name, so a link that went or changed counts too.
+                if not _still_named(entry, file) or version_of(data) != version:
                     raise Refused(Code.STALE)
                 yielded = True
                 yield file, data, on_file
@@ -458,15 +466,15 @@ class LocalFiles(_Commands, Storage):
             # One order for every caller, so that two can't each hold what the
             # other is waiting for. By file and not by path: one file can have
             # two paths, as where letter case is ignored.
-            paths = [self._path(key) for key in keys]
-            for path in sorted(paths, key=lambda path: _identity_at(path) or (0, 0)):
+            paths = [(self._path(key), self._entry(key)) for key in keys]
+            for path, entry in sorted(paths, key=lambda pair: _identity_at(pair[0]) or (0, 0)):
                 if _identity_at(path) in identities:
                     continue  # locked already, under another name
                 document = self._locked_document(path, "r+b", exclusive=True)
                 file, on_file = stack.enter_context(document)
                 identities.add(identity(file))
                 # The file may have been moved or deleted while we waited for it.
-                if not _still_named(path, file):
+                if not _still_named(entry, file):
                     raise Refused(Code.STALE)
                 if not on_file:
                     file.close()  # Windows can't rename a file that is open
@@ -518,6 +526,14 @@ def _new_document(path: Path) -> BinaryIO:
         raise
 
 
+def _check_link_can_move(source: Path, target: Path) -> None:
+    """Refuse a move that would leave a relative link leading elsewhere."""
+    if not os.path.islink(source):
+        return
+    if os.path.realpath(target.parent / os.readlink(source)) != os.path.realpath(source):
+        raise ValueError("a relative link can't move to where it would lead elsewhere")
+
+
 def _move_document(
     source: Path, target: Path, claim: Callable[[Path], AbstractContextManager[BinaryIO]]
 ) -> None:
@@ -535,7 +551,7 @@ def _move_document(
             os.rename(source, target)  # never overwrites there
             return
         try:
-            os.link(source, target)
+            os.link(source, target, follow_symlinks=not os.path.islink(source))
         except OSError as error:
             if error.errno not in _NO_LINK:
                 raise
