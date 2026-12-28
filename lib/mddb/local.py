@@ -222,6 +222,7 @@ class LocalFiles(_Commands, Storage):
             for path in sorted(self._path(key) for key in keys):
                 file = stack.enter_context(_open_document(path, "r+b"))
                 if identity(file) in identities:
+                    file.close()  # the file's lock was taken on another open
                     continue
                 identities.add(identity(file))
                 on_file = stack.enter_context(self._locked(file, exclusive=True))

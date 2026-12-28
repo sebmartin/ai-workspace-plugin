@@ -113,6 +113,23 @@ def test_two_spellings_are_locked_once(lock_kind, root, symlink):
     assert (root / "a.md").read_bytes() == b"three\n"
 
 
+def test_a_second_spelling_leaves_no_file_open(lock_kind, storage, root, monkeypatch):
+    """Windows can't rename or delete a file that is open."""
+    (root / "a.md").write_bytes(b"one\n")
+    real = local._open_document
+    opened = []
+
+    def record(path, mode):
+        opened.append(real(path, mode))
+        return opened[-1]
+
+    monkeypatch.setattr(local, "_open_document", record)
+    with storage.hold("w/a.md", "w/./a.md"):
+        still_open = [file for file in opened if not file.closed]
+        # Only a `flock` needs its file kept open.
+        assert len(still_open) == (1 if lock_kind == "flock" else 0)
+
+
 def test_holding_a_missing_document(root, refused):
     storage = LocalFiles({"w": root}, lock_timeout=0.1)
     version = storage.write("w/a.md", "one\n").version
