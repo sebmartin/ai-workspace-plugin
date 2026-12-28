@@ -152,11 +152,7 @@ class _Commands(Documents):
     def _create(self, key: str, content: str | bytes) -> Written:
         path = self._path(key)
         data = content if isinstance(content, bytes) else encode(content, Style())
-        with (
-            _folders_for(path),
-            _new_document(path) as file,
-            self._locked(file, exclusive=True),
-        ):
+        with _folders_for(path), self._locked_new_document(path) as file:
             # Another caller can reach the empty file before it is locked. A read
             # then finds it empty. A caller that keeps the lock until this one
             # is BUSY leaves the file behind: removing it without the lock could
@@ -198,6 +194,26 @@ class _Commands(Documents):
                 raise Refused(Code.STALE)
             with _open_document(path, mode) as file:
                 yield file, False
+
+    @contextmanager
+    def _locked_new_document(self, path: Path) -> Iterator[BinaryIO]:
+        """Create the file at `path`, open it and lock it.
+
+        A lock in memory is waited for with the file closed, so that whoever
+        locks it first can move or delete it, and is `EXISTS` if one did.
+        """
+        with _new_document(path) as file:
+            if not in_memory():
+                with self._locked(file, exclusive=True):
+                    yield file
+                return
+        try:
+            with self._locked_document(path, "r+b", exclusive=True) as (file, _):
+                yield file
+        except Refused as refused:
+            if refused.code not in (Code.STALE, Code.NOT_FOUND):
+                raise
+            raise Refused(Code.EXISTS) from None
 
     def _contents(self, path: Path) -> bytes:
         """The bytes of a document, read while no one is writing it."""
@@ -376,8 +392,11 @@ def _move_document(source: Path, target: Path) -> None:
         try:
             os.unlink(source)
         except OSError:
-            os.unlink(target)  # one document must not be left under two names
-            raise
+            # A network file system can report a failure of what it did. With
+            # the old name gone, the new one is the only one left.
+            if os.path.lexists(source):
+                os.unlink(target)  # one document must not be left under two names
+                raise
 
 
 @contextmanager

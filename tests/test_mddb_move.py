@@ -2,6 +2,7 @@
 
 import errno
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -241,3 +242,54 @@ def test_a_move_that_cannot_remove_the_old_name(storage, root, monkeypatch):
     with pytest.raises(PermissionError):
         storage.move("w/a.md", "w/new/b.md", version)
     assert tree(root) == {"a.md": b"a\n"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a move is one rename there")
+@pytest.mark.parametrize("error", [errno.ENOENT, errno.EIO])
+def test_a_move_that_removes_the_old_name_and_reports_a_failure(storage, root, monkeypatch, error):
+    unlink = os.unlink
+
+    def unlink_then_fail(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if Path(path).name == "a.md":
+            raise OSError(error, "the reply was lost")
+
+    version = storage.write("w/a.md", "a\n").version
+    monkeypatch.setattr(os, "unlink", unlink_then_fail)
+    assert storage.move("w/a.md", "w/b.md", version).version == version
+    assert tree(root) == {"b.md": b"a\n"}
+
+
+@pytest.mark.parametrize("change", ["move", "delete", "move_prefix"])
+def test_a_waiting_create_has_the_file_closed(
+    storage, root, refused, blocked, windows_sharing, monkeypatch, change
+):
+    from mddb import local
+
+    (root / "d").mkdir()
+    new_document = local._new_document
+    created, taken = threading.Event(), threading.Event()
+
+    def new_then_wait(path):
+        file = new_document(path)
+        created.set()
+        assert taken.wait(5)  # until another caller has locked the empty file
+        return file
+
+    monkeypatch.setattr(local, "_new_document", new_then_wait)
+    with ThreadPoolExecutor() as pool:
+        waiting = pool.submit(storage.write, "w/d/a.md", "lost\n")
+        assert created.wait(5)
+        with storage.hold("w/d/a.md") as held:
+            taken.set()
+            assert blocked.wait(5)
+            version = held.read("w/d/a.md").version
+            if change == "move":
+                held.move("w/d/a.md", "w/b.md", version)
+            elif change == "delete":
+                held.delete("w/d/a.md", version)
+            else:
+                held.move_prefix("w/d", "w/e")
+        with refused("EXISTS"):
+            waiting.result(5)
+    assert all(p.read_bytes() == b"" for p in root.rglob("*.md"))
