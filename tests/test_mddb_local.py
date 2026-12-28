@@ -1,5 +1,6 @@
 """Reading and writing documents on local files."""
 
+import errno
 import os
 import subprocess
 import sys
@@ -101,6 +102,24 @@ def test_create_onto_an_existing_document(storage, root, refused):
         with refused("EXISTS"):
             storage.write(key, "theirs\n")
     assert (root / "a.md").read_bytes() == b"mine\n"
+
+
+def test_a_create_that_windows_denies(storage, root, refused, monkeypatch):
+    """Windows gives a create-only open of a folder PermissionError."""
+
+    def denied(path, mode):
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(local, "open", denied, raising=False)
+    (root / "folder").mkdir()
+    for key in ("w/folder", "w"):
+        with refused("EXISTS"):
+            storage.write(key, "theirs\n")
+
+    # With no folder in the way, it really is a matter of permissions.
+    with pytest.raises(PermissionError):
+        storage.write("w/new/a.md", "theirs\n")
+    assert not (root / "new").exists()
 
 
 def test_a_versioned_write_to_a_changed_or_missing_document_is_stale(storage, root, refused):

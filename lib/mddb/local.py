@@ -60,7 +60,10 @@ class _Commands(Documents):
             _new_document(path) as file,
             self._locked(file, exclusive=True),
         ):
-            # Another caller can reach the empty file before it is locked.
+            # Another caller can reach the empty file before it is locked. A read
+            # then finds it empty. A caller that keeps the lock until this one
+            # is BUSY leaves the file behind: removing it without the lock could
+            # lose what that caller writes to it.
             if os.fstat(file.fileno()).st_size or not _still_named(path, file):
                 raise Refused(Code.EXISTS)
             _overwrite(file, data)
@@ -138,6 +141,11 @@ def _new_document(path: Path) -> BinaryIO:
         return open(path, "x+b")
     except FileExistsError:
         raise Refused(Code.EXISTS) from None
+    except PermissionError:
+        # What Windows raises when a folder is there.
+        if os.path.isdir(path):
+            raise Refused(Code.EXISTS) from None
+        raise
 
 
 def _overwrite(file: BinaryIO, data: bytes) -> None:
