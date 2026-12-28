@@ -1,6 +1,8 @@
 """Shared fixtures for the mddb tests."""
 
+import errno
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -48,3 +50,38 @@ def refused():
         assert info.value.code == code
 
     return expect
+
+
+@pytest.fixture
+def blocked(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """Set the first time any caller finds a lock taken."""
+    from mddb import locks
+
+    event = threading.Event()
+    pause = locks._pause
+
+    def report_and_pause() -> None:
+        event.set()
+        pause()
+
+    monkeypatch.setattr(locks, "_pause", report_and_pause)
+    return event
+
+
+@pytest.fixture(params=["flock", "no_fcntl", "unsupported"])
+def lock_kind(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Every way a file can be locked. Tests that must pass in all of them ask for this."""
+    from mddb import locks
+
+    kind = request.param
+    if kind == "no_fcntl":
+        monkeypatch.setattr(locks, "fcntl", None)
+    elif locks.fcntl is None:
+        pytest.skip("there is no fcntl here")
+    elif kind == "unsupported":
+
+        def flock(*args: object) -> None:
+            raise OSError(errno.ENOTSUP, "flock is not supported")
+
+        monkeypatch.setattr(locks.fcntl, "flock", flock)
+    return kind
