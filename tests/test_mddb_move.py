@@ -1,0 +1,155 @@
+"""Moving and deleting documents, and moving folders."""
+
+import errno
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+BINARY = b"\x00\xff\r\nbytes"
+
+
+def tree(root: Path) -> dict[str, bytes | None]:
+    """Everything under `root`: each file's bytes, and None for a folder."""
+    return {
+        path.relative_to(root).as_posix(): None if path.is_dir() else path.read_bytes()
+        for path in root.rglob("*")
+    }
+
+
+@pytest.mark.parametrize("data", [b"\xef\xbb\xbfone\r\ntwo", BINARY], ids=["text", "binary"])
+def test_move(lock_kind, storage, root, data):
+    (root / "a.md").write_bytes(data)
+    version = storage.read("w/a.md").version
+    written = storage.move("w/a.md", "w/new/deeper/b.md", version)
+    assert tree(root) == {"new": None, "new/deeper": None, "new/deeper/b.md": data}
+    assert written.version == version == storage.read("w/new/deeper/b.md").version
+
+
+@pytest.mark.parametrize("to", ["w/b.md", "w/folder", "w/a.md"])
+def test_move_onto_something(lock_kind, storage, root, refused, to):
+    (root / "a.md").write_bytes(b"a\n")
+    (root / "b.md").write_bytes(b"b\n")
+    (root / "folder").mkdir()
+    version = storage.read("w/a.md").version
+    before = tree(root)
+    with refused("EXISTS"):
+        storage.move("w/a.md", to, version)
+    assert tree(root) == before
+
+
+def test_move_without_hard_links(storage, root, refused, monkeypatch):
+    def link(*args: object) -> None:
+        raise OSError(errno.EPERM, "no hard links here")
+
+    monkeypatch.setattr(os, "link", link)
+    version = storage.write("w/a.md", "a\n").version
+    storage.write("w/b.md", "b\n")
+    with refused("EXISTS"):
+        storage.move("w/a.md", "w/b.md", version)
+    assert tree(root) == {"a.md": b"a\n", "b.md": b"b\n"}
+    storage.move("w/a.md", "w/c.md", version)
+    assert tree(root) == {"b.md": b"b\n", "c.md": b"a\n"}
+
+
+def test_delete(lock_kind, storage, root):
+    version = storage.write("w/a.md", "one\n").version
+    storage.delete("w/a.md", version)
+    assert tree(root) == {}
+
+
+@pytest.mark.parametrize("command", ["move", "delete"])
+def test_a_stale_move_or_delete(storage, root, refused, command):
+    old = storage.write("w/a.md", "one\n").version
+    storage.write("w/a.md", "two\n", old)
+    for key in ("w/a.md", "w/missing.md"):
+        with refused("STALE"):
+            if command == "move":
+                storage.move(key, "w/new/b.md", old)
+            else:
+                storage.delete(key, old)
+    assert tree(root) == {"a.md": b"two\n"}
+
+
+def test_move_prefix(storage, root):
+    (root / "d/sub").mkdir(parents=True)
+    (root / "d/a.md").write_bytes(b"a\n")
+    (root / "d/sub/b.bin").write_bytes(BINARY)
+    storage.move_prefix("w/d", "w/new/e")
+    assert tree(root) == {
+        "new": None,
+        "new/e": None,
+        "new/e/a.md": b"a\n",
+        "new/e/sub": None,
+        "new/e/sub/b.bin": BINARY,
+    }
+
+
+@pytest.mark.parametrize(
+    ("prefix", "to", "code"),
+    [
+        ("w/a", "w/empty", "EXISTS"),
+        ("w/a", "w/doc.md", "EXISTS"),
+        ("w/a", "w/a", "EXISTS"),
+        ("w/missing", "w/new/b", "NOT_FOUND"),
+        ("w/doc.md", "w/new/b", "NOT_FOUND"),
+        ("w", "w/new/b", "OUTSIDE"),
+        ("w/linked", "w/new/b", "OUTSIDE"),
+    ],
+)
+def test_move_prefix_refusals(storage, root, refused, prefix, to, code):
+    for folder in ("a", "empty", "linked"):
+        (root / folder).mkdir()
+    (root / "a/x.md").write_bytes(b"x\n")
+    (root / "doc.md").write_bytes(b"doc\n")
+    before = tree(root)
+    with refused(code):
+        storage.move_prefix(prefix, to)
+    assert tree(root) == before
+
+
+def test_a_folder_cannot_move_into_itself(storage, root):
+    (root / "a").mkdir()
+    with pytest.raises(ValueError, match="inside"):
+        storage.move_prefix("w/a", "w/a/b/c")
+    assert tree(root) == {"a": None}
+
+
+def test_another_disk(storage, root, refused, monkeypatch):
+    def cross_device(*args: object) -> None:
+        raise OSError(errno.EXDEV, "another disk")
+
+    (root / "d").mkdir()
+    (root / "d/a.md").write_bytes(b"a\n")
+    version = storage.read("w/d/a.md").version
+    before = tree(root)
+    # A document is moved by a link, or by a rename on Windows.
+    monkeypatch.setattr(os, "link", cross_device)
+    monkeypatch.setattr(os, "rename", cross_device)
+    with refused("CROSS_DEVICE"):
+        storage.move("w/d/a.md", "w/new/a.md", version)
+    with refused("CROSS_DEVICE"):
+        storage.move_prefix("w/d", "w/new/d")
+    assert tree(root) == before
+
+
+@pytest.mark.parametrize("change", ["move", "delete", "move_prefix"])
+def test_a_waiting_write_never_follows_the_file(storage, root, refused, blocked, lock_kind, change):
+    (root / "d").mkdir()
+    (root / "d/a.md").write_bytes(b"old\n")
+    version = storage.read("w/d/a.md").version
+    with ThreadPoolExecutor() as pool:
+        with storage.hold("w/d/a.md") as held:
+            waiting = pool.submit(storage.write, "w/d/a.md", "lost\n", version)
+            assert blocked.wait(5)
+            if change == "move":
+                held.move("w/d/a.md", "w/b.md", version)
+            elif change == "delete":
+                held.delete("w/d/a.md", version)
+            else:
+                held.move_prefix("w/d", "w/e")
+        with refused("STALE"):
+            waiting.result(5)
+    assert not (root / "d/a.md").exists()
+    assert all(p.read_bytes() == b"old\n" for p in root.rglob("*.md"))

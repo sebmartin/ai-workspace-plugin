@@ -8,6 +8,7 @@ file would be let in beside those locking the new one. The cost is that a crash
 during a write can leave a file cut short.
 """
 
+import errno
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -19,6 +20,9 @@ from mddb.interface import Code, Document, Documents, Refused, Replaced, Storage
 from mddb.keys import Workspaces
 from mddb.locks import Identity, identity, locked
 from mddb.text import Style, decode, encode, lines_of, version_of
+
+# What `os.link` fails with where there are no hard links, or no more of them.
+_NO_LINK = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK}
 
 
 class _Commands(Documents):
@@ -111,6 +115,35 @@ class _Commands(Documents):
             raise Refused(Code.NO_MATCH)
         written = self._change_text(key, version, lambda _: text)
         return Replaced(version=written.version, merged=written.merged, count=count)
+
+    def move(self, key: str, to: str, version: str) -> Written:
+        source, target = self._path(key), self._path(to)
+        with self._current(key, version) as (file, _, on_file), _folders_for(target):
+            if not on_file:
+                file.close()  # Windows can't rename a file that is open
+            _move_document(source, target)
+        return Written(version=version)
+
+    def delete(self, key: str, version: str) -> None:
+        path = self._path(key)
+        with self._current(key, version) as (file, _, on_file):
+            if not on_file:
+                file.close()  # Windows can't delete a file that is open
+            path.unlink()
+
+    def move_prefix(self, prefix: str, to: str) -> None:
+        source, target = self._path(prefix), self._path(to)
+        if self._places.is_base(source):
+            raise Refused(Code.OUTSIDE, prefix)
+        if not source.is_dir():
+            raise Refused(Code.NOT_FOUND)
+        if source in target.parents:
+            raise ValueError("a folder can't be moved inside itself")
+        # A rename would replace an empty folder.
+        if os.path.lexists(target):
+            raise Refused(Code.EXISTS)
+        with _folders_for(target), _refusing_renames():
+            os.rename(source, target)
 
     def _create(self, key: str, content: str | bytes) -> Written:
         path = self._path(key)
@@ -272,6 +305,44 @@ def _new_document(path: Path) -> BinaryIO:
         # What Windows raises when a folder is there.
         if os.path.isdir(path):
             raise Refused(Code.EXISTS) from None
+        raise
+
+
+def _move_document(source: Path, target: Path) -> None:
+    """Rename the file at `source` to `target`, which must be free.
+
+    It is linked and then unlinked, because a link can't overwrite a file that
+    appears at `target` at the last moment, and a rename can.
+    """
+    # Windows would accept a rename of a file to its own name.
+    if source == target:
+        raise Refused(Code.EXISTS)
+    with _refusing_renames():
+        if os.name == "nt":
+            os.rename(source, target)  # never overwrites there
+            return
+        try:
+            os.link(source, target)
+        except OSError as error:
+            if error.errno not in _NO_LINK:
+                raise
+            if os.path.lexists(target):
+                raise Refused(Code.EXISTS) from None
+            os.rename(source, target)
+        else:
+            os.unlink(source)
+
+
+@contextmanager
+def _refusing_renames() -> Iterator[None]:
+    """Refuse what the block can't rename or link to where it was asked to."""
+    try:
+        yield
+    except OSError as error:
+        if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
+            raise Refused(Code.EXISTS) from None
+        if error.errno == errno.EXDEV:
+            raise Refused(Code.CROSS_DEVICE) from None
         raise
 
 
