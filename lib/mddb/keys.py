@@ -44,7 +44,10 @@ class Workspaces:
         name, *parts = self.normalise(key).split("/")
         root = self._workspaces[name]
         real = Path(os.path.realpath(root.joinpath(*parts)))
-        if any(real.is_relative_to(base) for base in self._bases(root)):
+        # Python 3.12 stops resolving at a symlink loop and then applies any `..`
+        # by name, which can leave a link in the result. Resolving again shows it.
+        resolved = Path(os.path.realpath(real)) == real
+        if resolved and any(real.is_relative_to(base) for base in self._bases(root)):
             return real
         raise Refused(Code.OUTSIDE, key)
 

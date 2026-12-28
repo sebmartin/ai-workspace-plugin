@@ -32,7 +32,9 @@ def test_spellings_of_one_path_are_one_key(places, key):
     assert places.normalise(key) == "w/a/b.md"
 
 
-@pytest.mark.parametrize("key", ["", "other/a.md", "w/../x", "w/a/../b.md", "../w/a.md", "w/a\0.md"])
+@pytest.mark.parametrize(
+    "key", ["", "other/a.md", "w/../x", "w/a/../b.md", "../w/a.md", "w/a\0.md"]
+)
 def test_keys_that_lead_out_are_refused(places, refused, key):
     with refused("OUTSIDE"):
         places.path(key)
@@ -41,33 +43,41 @@ def test_keys_that_lead_out_are_refused(places, refused, key):
 @pytest.mark.parametrize("key", ["w/a\\..\\b", "w/C:/x", "w/a.md:stream", "w/a./b", "w/.. /x"])
 def test_windows_path_forms_are_refused_on_windows_only(places, refused, monkeypatch, key):
     monkeypatch.setattr(keys, "_WINDOWS", False)
-    places.path(key)
+    # `normalise` only, so that real Windows path rules don't apply here.
+    places.normalise(key)
     monkeypatch.setattr(keys, "_WINDOWS", True)
     with refused("OUTSIDE"):
         places.path(key)
 
 
-def test_a_symlink_leading_outside_is_refused(places, refused, root, tmp_path):
-    (root / "out").symlink_to(_folder(tmp_path / "elsewhere"))
+def test_a_symlink_leading_outside_is_refused(places, refused, symlink, root, tmp_path):
+    symlink(root / "out", _folder(tmp_path / "elsewhere"))
     _folder(root / "sub")
     # A different target from any top-level link, which would make it acceptable.
-    (root / "sub" / "linked").symlink_to(_folder(tmp_path / "another"))
+    symlink(root / "sub" / "linked", _folder(tmp_path / "another"))
     for key in ("w/out/a.md", "w/out", "w/sub/linked/a.md"):
         with refused("OUTSIDE"):
             places.path(key)
 
 
-def test_a_symlink_staying_inside_works(places, root):
-    (root / "alias").symlink_to(_folder(root / "real"))
+def test_a_symlink_loop_cannot_hide_a_way_out(places, refused, symlink, root, tmp_path):
+    symlink(root / "out", _folder(tmp_path / "elsewhere"))
+    symlink(root / "a", "a/../out")
+    with refused("OUTSIDE"):
+        places.path("w/a/f")
+
+
+def test_a_symlink_staying_inside_works(places, symlink, root):
+    symlink(root / "alias", _folder(root / "real"))
     assert places.path("w/alias/a.md") == (root / "real" / "a.md").resolve()
 
 
-def test_linked_folders_and_a_linked_workspace_work(root, tmp_path):
+def test_linked_folders_and_a_linked_workspace_work(symlink, root, tmp_path):
     elsewhere = _folder(tmp_path / "elsewhere")
-    (root / "linked").symlink_to(elsewhere)
+    symlink(root / "linked", elsewhere)
     _folder(root / "inside")
     _folder(elsewhere / "inside")
-    (tmp_path / "v").symlink_to(_folder(tmp_path / "target"))
+    symlink(tmp_path / "v", _folder(tmp_path / "target"))
     places = Workspaces({"w": root, "v": tmp_path / "v"}, links=("linked",))
 
     assert places.path("w/linked/a.md") == elsewhere.resolve() / "a.md"
