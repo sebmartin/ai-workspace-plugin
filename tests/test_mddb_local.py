@@ -298,6 +298,13 @@ def test_edit_refusals(storage, root, refused):
     assert (root / "a.md").read_bytes() == b"1 two 1\n"
 
 
+def test_edit_counts_overlapping_places(storage, root, refused):
+    version = storage.write("w/a.md", "ab ab ab\n").version
+    with refused("NOT_UNIQUE"):
+        storage.edit("w/a.md", "ab ab", "X", version)
+    assert (root / "a.md").read_bytes() == b"ab ab ab\n"
+
+
 @pytest.mark.parametrize(
     ("before", "content", "at", "after"),
     [

@@ -59,10 +59,11 @@ class _Commands(Documents):
         old, new = _newlines(old), _newlines(new)
 
         def edited(text: str) -> str:
-            found = text.count(old) if old else 0
-            if not found:
+            first = text.find(old) if old else -1
+            if first < 0:
                 raise Refused(Code.NO_MATCH)
-            if found > 1 and not replace_all:
+            # Looked for from the next character: two places can overlap.
+            if not replace_all and text.find(old, first + 1) >= 0:
                 raise Refused(Code.NOT_UNIQUE)
             return text.replace(old, new)
 

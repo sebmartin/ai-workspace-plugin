@@ -81,7 +81,7 @@ class Documents(ABC):
 
     `edit`, `insert` and `replace` change text. A binary document is `BINARY`
     to them. The line endings and byte order mark of the document are kept,
-    and either ending in the text a caller sends stands for a line ending.
+    and either ending in the text a caller sends, a `pattern` aside, stands for a line ending.
     """
 
     @abstractmethod
