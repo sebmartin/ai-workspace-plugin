@@ -213,14 +213,17 @@ def test_frontmatter_through_a_hold(storage):
         ),
         ("s: |\n  # text\nb: 2\n", {"s": None}, "b: 2\n"),
         ("a: old  # why\nb: 2\n", {"a": "new"}, 'a: "new" # why\nb: 2\n'),
-        # ruamel.yaml fails to dump these, or writes invalid YAML, if left to itself.
-        ("a: &x 5\n# about b\nb: 2\n", {"a": ["n"]}, 'a:\n- "n"\n# about b\nb: 2\n'),
+        # Left on the field, these comments make ruamel.yaml raise, or write invalid YAML.
         (
-            "a:  # e\n  p: 1\n# about b\nb: 2\n",
-            {"a": None, "z": {"m": 1}},
-            "# about b\nb: 2\nz:\n  m: 1\n",
+            "a: |  # e\n  text\n# about b\nb: 2\n",
+            {"a": {"m": 1}},
+            "a:\n  m: 1\n# about b\nb: 2\n",
         ),
-        ("s: |  # e\n  text\n# about b\nb: 2\n", {"b": None}, "s: |  # e\n  text\n# about b\n"),
+        (
+            "a:\n  - x\nb:  # e\n- x\n- y\n# about c\nc:\n  - x\n",
+            {"b": [], "c": "v"},
+            'a:\n- x\nb: []\n# about c\nc: "v"\n',
+        ),
     ],
 )
 def test_comment_lines_stay_when_fields_change(storage, root, block, fields, after):
