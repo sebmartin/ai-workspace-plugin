@@ -299,3 +299,13 @@ def test_text_that_is_not_unicode_touches_nothing(storage, root, fields):
     with pytest.raises(UnicodeEncodeError):
         storage.set_frontmatter("w/a.md", fields, version)
     assert (root / "a.md").read_bytes() == b"body\n"
+
+
+def test_one_date_in_two_fields_is_written_out_twice(storage, root):
+    day, moment = datetime.date(2026, 1, 2), datetime.datetime(2026, 1, 2, 3, 4)
+    fields = {"a": day, "b": day, "c": [moment, moment], "d": {day}, "e": {day}}
+    version = storage.write("w/a.md", "body\n", fields=fields).version
+    assert b"&" not in (root / "a.md").read_bytes()
+    storage.set_frontmatter("w/a.md", {"f": day, "g": day}, version)
+    assert b"&" not in (root / "a.md").read_bytes()
+    assert storage.frontmatter("w/a.md").fields["g"] == day

@@ -6,6 +6,7 @@ YAML. Only the bytes between those two lines are ever replaced.
 """
 
 import codecs
+import copy
 import sys
 from collections import Counter
 from collections.abc import Mapping
@@ -271,4 +272,7 @@ def _quoted(value: Any) -> Any:
         return CommentedMap([(name, _quoted(item)) for name, item in value.items()])
     if isinstance(value, list | tuple):
         return [_quoted(item) for item in value]
-    return value
+    if isinstance(value, set):
+        return {copy.copy(item) for item in value}
+    # ruamel writes one object found twice, such as a date, as an anchor and an alias.
+    return copy.copy(value)
