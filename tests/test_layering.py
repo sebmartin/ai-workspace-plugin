@@ -650,3 +650,32 @@ def test_migration_guide_moves_by_need_not_length():
     guide = (REPO / "skills" / "threads" / "v2" / "migrate-from-v1.md").read_text()
     assert "A long section goes to an" not in guide
     assert "only in some situations" in guide
+
+
+def test_mddb_imports_nothing_from_the_plugin():
+    """lib/mddb/ will be extracted into a package of its own.
+
+    An import of anything but the standard library, ruamel.yaml or itself
+    would have to be untangled when that happens.
+    """
+    import ast
+
+    modules = sorted((REPO / "lib" / "mddb").rglob("*.py"))
+    assert modules, "no modules found under lib/mddb"
+
+    allowed = {"mddb", "ruamel", *sys.stdlib_module_names}
+    offenders = []
+    for path in modules:
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                names = [node.module or ""]
+            else:
+                continue
+            offenders += [
+                f"{path.relative_to(REPO)}:{node.lineno} imports {name}"
+                for name in names
+                if name.split(".")[0] not in allowed
+            ]
+    assert not offenders, "\n  ".join(["", *offenders])
