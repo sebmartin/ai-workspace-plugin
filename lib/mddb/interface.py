@@ -53,6 +53,13 @@ class Written:
     merged: bool = False
 
 
+@dataclass(frozen=True, kw_only=True)
+class Replaced(Written):
+    """The reply to a `replace`."""
+
+    count: int  # matches replaced
+
+
 class Documents(ABC):
     r"""Named documents that can be read and changed.
 
@@ -71,6 +78,10 @@ class Documents(ABC):
     A document with a zero byte near its start, or that is not valid UTF-8, is
     binary. One with a carriage return right before a line ending (`\r\r\n`)
     is treated the same way.
+
+    `edit`, `insert` and `replace` change text. A binary document is `BINARY`
+    to them. The line endings and byte order mark of the document are kept,
+    and either ending in the text a caller sends stands for a line ending.
     """
 
     @abstractmethod
@@ -106,6 +117,39 @@ class Documents(ABC):
         and byte order mark of the document it replaces, or with `\n` endings
         when it is new or replaces a binary document. Text that cannot be
         encoded raises `UnicodeEncodeError` before anything is touched.
+        """
+
+    @abstractmethod
+    def edit(
+        self, key: str, old: str, new: str, version: str, replace_all: bool = False
+    ) -> Written:
+        """Put `new` in place of the text `old`.
+
+        `old` is plain text and can span lines. It is `NO_MATCH` if it is empty
+        or isn't there, and `NOT_UNIQUE` if it is there more than once, unless
+        `replace_all` asks for every occurrence.
+        """
+
+    @abstractmethod
+    def insert(self, key: str, content: str, at: int | None = None, *, version: str) -> Written:
+        """Add `content` as lines of its own after the first `at` lines.
+
+        0 is the start and None the end. Anything below 0 or past the last line
+        is `OUT_OF_RANGE`. A line ending is added where one is needed to keep
+        `content` apart from the lines around it.
+        """
+
+    @abstractmethod
+    def replace(self, key: str, pattern: str, replacement: str, version: str) -> Replaced:
+        r"""Replace every match of a regular expression.
+
+        `pattern` is a Python `re` pattern in which `^` and `$` match at every
+        line, and `replacement` may refer to its groups, as in `\1`. Don't use
+        lookaround or backreferences in the pattern.
+
+        No match is `NO_MATCH`. A pattern or replacement that `re` rejects is
+        `BAD_PATTERN`. The matching is done before the document is locked, so
+        a slow pattern keeps no one else waiting.
         """
 
 

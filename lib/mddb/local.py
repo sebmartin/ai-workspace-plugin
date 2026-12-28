@@ -9,12 +9,13 @@ during a write can leave a file cut short.
 """
 
 import os
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import BinaryIO, Literal
 
-from mddb.interface import Code, Document, Documents, Refused, Storage, Written
+from mddb.interface import Code, Document, Documents, Refused, Replaced, Storage, Written
 from mddb.keys import Workspaces
 from mddb.locks import Identity, identity, locked
 from mddb.text import Style, decode, encode, lines_of, version_of
@@ -51,6 +52,64 @@ class _Commands(Documents):
             return encode(content, Style() if decoded is None else decoded[1])
 
         return self._change(key, version, new)
+
+    def edit(
+        self, key: str, old: str, new: str, version: str, replace_all: bool = False
+    ) -> Written:
+        old, new = _newlines(old), _newlines(new)
+
+        def edited(text: str) -> str:
+            found = text.count(old) if old else 0
+            if not found:
+                raise Refused(Code.NO_MATCH)
+            if found > 1 and not replace_all:
+                raise Refused(Code.NOT_UNIQUE)
+            return text.replace(old, new)
+
+        return self._change_text(key, version, edited)
+
+    def insert(self, key: str, content: str, at: int | None = None, *, version: str) -> Written:
+        content = _newlines(content)
+
+        def inserted(text: str) -> str:
+            lines = lines_of(text)
+            index = len(lines) if at is None else at
+            if not 0 <= index <= len(lines):
+                raise Refused(Code.OUT_OF_RANGE)
+            if not content:
+                return text
+            head, tail = "".join(lines[:index]), "".join(lines[index:])
+            body = content
+            if head and not head.endswith("\n"):
+                head += "\n"
+            if tail and not body.endswith("\n"):
+                body += "\n"
+            return head + body + tail
+
+        return self._change_text(key, version, inserted)
+
+    def replace(self, key: str, pattern: str, replacement: str, version: str) -> Replaced:
+        # Matched before the lock is taken: a pattern that hangs would keep
+        # everyone else out. `_change_text` checks the version again.
+        try:
+            document = self.read(key)
+        except Refused as refused:
+            if refused.code != Code.NOT_FOUND:
+                raise
+            raise Refused(Code.STALE) from None
+        if document.version != version:
+            raise Refused(Code.STALE)
+        if document.content is None:
+            raise Refused(Code.BINARY)
+        compiled = _compile(pattern, re.MULTILINE)
+        try:
+            text, count = compiled.subn(replacement, document.content)
+        except (re.error, IndexError) as error:  # IndexError: an unknown group name
+            raise Refused(Code.BAD_PATTERN, str(error)) from None
+        if not count:
+            raise Refused(Code.NO_MATCH)
+        written = self._change_text(key, version, lambda _: text)
+        return Replaced(version=written.version, merged=written.merged, count=count)
 
     def _create(self, key: str, content: str | bytes) -> Written:
         path = self._path(key)
@@ -107,6 +166,18 @@ class _Commands(Documents):
             _overwrite(file, changed)
         return Written(version=version_of(changed))
 
+    def _change_text(self, key: str, version: str, new: Callable[[str], str]) -> Written:
+        """Change a document's text, keeping the way its bytes are laid out."""
+
+        def changed(data: bytes) -> bytes:
+            decoded = decode(data)
+            if decoded is None:
+                raise Refused(Code.BINARY)
+            text, style = decoded
+            return encode(new(text), style)
+
+        return self._change(key, version, changed)
+
 
 class LocalFiles(_Commands, Storage):
     """Storage in folders on this machine.
@@ -123,6 +194,20 @@ class LocalFiles(_Commands, Storage):
         lock_timeout: float = 10.0,
     ):
         super().__init__(Workspaces(workspaces, links), lock_timeout)
+
+
+def _newlines(text: str) -> str:
+    """`text` with the endings a document's text has inside this package."""
+    return text.replace("\r\n", "\n")
+
+
+def _compile(pattern: str, flags: int) -> re.Pattern[str]:
+    """The compiled `pattern`, or `BAD_PATTERN`."""
+    try:
+        return re.compile(pattern, flags)
+    # ValueError is what inline flags that exclude each other raise.
+    except (re.error, OverflowError, RecursionError, ValueError) as error:
+        raise Refused(Code.BAD_PATTERN, str(error)) from None
 
 
 def _open_document(path: Path, mode: Literal["rb", "r+b"]) -> BinaryIO:

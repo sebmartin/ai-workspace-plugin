@@ -274,3 +274,115 @@ def test_a_stuck_lock_is_busy(root, refused):
         with refused("BUSY"):
             storage.write("w/a.md", "new\n", version)
     assert path.read_bytes() == b"text\n"
+
+
+@pytest.mark.parametrize("old", ["a\nb", "a\r\nb"])
+def test_edit_matches_across_windows_line_endings(old, storage, root):
+    (root / "a.md").write_bytes(b"a\r\nb\r\nc\r\n")
+    edited = storage.edit("w/a.md", old, "x\r\ny", storage.read("w/a.md").version)
+    assert (root / "a.md").read_bytes() == b"x\r\ny\r\nc\r\n"
+    assert edited.version == storage.read("w/a.md").version
+
+
+def test_edit_refusals(storage, root, refused):
+    old = storage.write("w/a.md", "before\n").version
+    version = storage.write("w/a.md", "one two one\n", old).version
+    for text, code in (("zz", "NO_MATCH"), ("", "NO_MATCH"), ("one", "NOT_UNIQUE")):
+        with refused(code):
+            storage.edit("w/a.md", text, "x", version)
+    with refused("STALE"):
+        storage.edit("w/a.md", "zz", "x", old)
+    assert (root / "a.md").read_bytes() == b"one two one\n"
+
+    storage.edit("w/a.md", "one", "1", version, replace_all=True)
+    assert (root / "a.md").read_bytes() == b"1 two 1\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "content", "at", "after"),
+    [
+        ("a\nb\n", "x", 1, "a\nx\nb\n"),
+        ("a\n", "x\n", 0, "x\na\n"),
+        ("a", "x\n", None, "a\nx\n"),
+        ("a", "x\n", 1, "a\nx\n"),
+        ("", "x\n", None, "x\n"),
+        ("a", "", None, "a"),
+    ],
+)
+def test_insert(before, content, at, after, storage, root):
+    version = storage.write("w/a.md", before).version
+    storage.insert("w/a.md", content, at, version=version)
+    assert (root / "a.md").read_bytes() == after.encode()
+
+
+def test_insert_keeps_the_files_endings(storage, root):
+    (root / "a.md").write_bytes(b"a\r\nb\r\n")
+    storage.insert("w/a.md", "x\r\ny", 1, version=storage.read("w/a.md").version)
+    assert (root / "a.md").read_bytes() == b"a\r\nx\r\ny\r\nb\r\n"
+
+
+@pytest.mark.parametrize("at", [2, -1])
+def test_insert_out_of_range(at, storage, root, refused):
+    version = storage.write("w/a.md", "a\n").version
+    with refused("OUT_OF_RANGE"):
+        storage.insert("w/a.md", "x\n", at, version=version)
+    assert (root / "a.md").read_bytes() == b"a\n"
+
+
+def test_replace_counts_and_uses_line_anchors(storage, root):
+    version = storage.write("w/a.md", "a1\na2\n").version
+    replaced = storage.replace("w/a.md", r"^a(\d)$", r"b\1", version)
+    assert (root / "a.md").read_bytes() == b"b1\nb2\n"
+    assert replaced.count == 2
+    assert replaced.version == storage.read("w/a.md").version
+
+
+def test_replace_refusals(storage, root, refused):
+    old = storage.write("w/a.md", "before\n").version
+    version = storage.write("w/a.md", "text\n", old).version
+    for pattern, replacement, code in (
+        ("zz", "x", "NO_MATCH"),
+        ("(", "x", "BAD_PATTERN"),
+        ("a{99999999999}", "x", "BAD_PATTERN"),
+        ("(?a)(?u)t", "x", "BAD_PATTERN"),
+        ("(" * 5000 + ")" * 5000, "x", "BAD_PATTERN"),
+        ("(t)", r"\9", "BAD_PATTERN"),
+        ("(t)", r"\g<nope>", "BAD_PATTERN"),
+    ):
+        with refused(code):
+            storage.replace("w/a.md", pattern, replacement, version)
+    for key in ("w/a.md", "w/missing.md"):
+        with refused("STALE"):
+            storage.replace(key, "zz", "x", old)
+    assert (root / "a.md").read_bytes() == b"text\n"
+    assert not (root / "missing.md").exists()
+
+
+def test_replace_matches_before_it_locks(storage, root, refused, monkeypatch):
+    version = storage.write("w/a.md", "text\n").version
+    other = LocalFiles({"w": root}, lock_timeout=0.5)
+
+    class SlowPattern:
+        def subn(self, replacement: str, text: str) -> tuple[str, int]:
+            other.write("w/a.md", "theirs\n", version)
+            return "x", 1
+
+    monkeypatch.setattr(local, "_compile", lambda pattern, flags: SlowPattern())
+    with refused("STALE"):
+        storage.replace("w/a.md", "text", "x", version)
+    assert (root / "a.md").read_bytes() == b"theirs\n"
+
+
+@pytest.mark.parametrize("data", [b"\0a", b"caf\xe9 a"], ids=["zero", "latin-1"])
+def test_text_commands_refuse_binary(data, storage, root, refused):
+    (root / "a.md").write_bytes(data)
+    version = storage.read("w/a.md").version
+    calls = [
+        lambda: storage.edit("w/a.md", "a", "b", version),
+        lambda: storage.insert("w/a.md", "b", version=version),
+        lambda: storage.replace("w/a.md", "a", "b", version),
+    ]
+    for call in calls:
+        with refused("BINARY"):
+            call()
+    assert (root / "a.md").read_bytes() == data
