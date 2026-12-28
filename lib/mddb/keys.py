@@ -56,6 +56,15 @@ class Workspaces:
         parts = key.split("/")
         return len(parts) == 2 and parts[1] in self._links
 
+    def link_targets(self) -> set[Path]:
+        """Where the workspace folders and `links` folders that are links lead."""
+        return {
+            Path(os.path.realpath(folder))
+            for root in self._workspaces.values()
+            for folder in self._folders(root)
+            if os.path.islink(folder) or os.path.isjunction(folder)
+        }
+
     def is_base(self, path: Path) -> bool:
         """Whether a path is a workspace folder or one of its `links` folders."""
         real = Path(os.path.realpath(path))
@@ -63,5 +72,8 @@ class Workspaces:
 
     def _bases(self, root: Path) -> list[Path]:
         """The real paths that a workspace's keys may resolve into."""
-        folders = [root, *(root / link for link in self._links)]
-        return [Path(os.path.realpath(folder)) for folder in folders]
+        return [Path(os.path.realpath(folder)) for folder in self._folders(root)]
+
+    def _folders(self, root: Path) -> list[Path]:
+        """A workspace folder and its `links` folders, as they are named."""
+        return [root, *(root / link for link in self._links)]

@@ -146,7 +146,7 @@ class _Commands(Documents):
 
     def move(self, key: str, to: str, version: str) -> Written:
         source, target = self._path(key), self._path(to)
-        with self._current(key, version) as (file, _, on_file), _folders_for(target):
+        with self._current(key, version) as (file, _, on_file), self._folders_for(target):
             if not on_file:
                 file.close()  # Windows can't rename a file that is open
             _move_document(source, target)
@@ -170,7 +170,7 @@ class _Commands(Documents):
         # A rename would replace an empty folder.
         if os.path.lexists(target):
             raise Refused(Code.EXISTS)
-        with _folders_for(target), _refusing_renames():
+        with self._folders_for(target), _refusing_renames():
             os.rename(source, target)
 
     def frontmatter(self, key: str, field: str | None = None) -> Frontmatter:
@@ -272,7 +272,7 @@ class _Commands(Documents):
     def _create(self, key: str, content: str | bytes) -> Written:
         path = self._path(key)
         data = content if isinstance(content, bytes) else encode(content, Style())
-        with _folders_for(path), self._locked_new_document(path) as file:
+        with self._folders_for(path), self._locked_new_document(path) as file:
             # Another caller can reach the empty file before it is locked. A read
             # then finds it empty. A caller that keeps the lock until this one
             # is BUSY leaves the file behind: removing it without the lock could
@@ -284,6 +284,17 @@ class _Commands(Documents):
 
     def _path(self, key: str) -> Path:
         return self._places.path(key)
+
+    def _folders_for(self, path: Path) -> AbstractContextManager[None]:
+        """`_folders_for`, never making the folder that a link should lead to.
+
+        A link leads nowhere when its drive isn't mounted. What is made there
+        is on the wrong disk, and hidden once the drive is back.
+        """
+        targets = self._places.link_targets()
+        if any(at in targets and not at.exists() for at in (path, *path.parents)):
+            raise Refused(Code.NOT_FOUND, "a link leads to a folder that isn't there")
+        return _folders_for(path)
 
     def _locked(self, file: BinaryIO, *, exclusive: bool) -> AbstractContextManager[bool]:
         """Lock a file, unless this caller holds it already."""
@@ -353,15 +364,18 @@ class _Commands(Documents):
         Yields the open file, its bytes, and what `_locked` yielded.
         """
         path = self._path(key)
+        yielded = False
         try:
             with self._locked_document(path, "r+b", exclusive=True) as (file, on_file):
                 data = file.read()
                 # The file may have been moved or deleted while we waited for it.
                 if not _still_named(path, file) or version_of(data) != version:
                     raise Refused(Code.STALE)
+                yielded = True
                 yield file, data, on_file
         except Refused as refused:
-            if refused.code != Code.NOT_FOUND:
+            # What the caller's own block refuses is not about this document.
+            if yielded or refused.code != Code.NOT_FOUND:
                 raise
             raise Refused(Code.STALE) from None
 

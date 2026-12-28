@@ -407,3 +407,36 @@ def test_a_text_file_with_doubled_carriage_returns(storage, root):
     assert (root / "a.md").read_bytes().endswith(b"---\r\r\none\r\r\ntwo needle\n")
     storage.edit("w/a.md", "one\r\r\ntwo", "1\ntwo", written.version)
     assert (root / "a.md").read_bytes() == b"---\r\nn: 2\r\n---\r\n1\r\ntwo needle\r\n"
+
+
+@pytest.mark.parametrize("folder", ["threads", None], ids=["link", "workspace"])
+def test_nothing_is_made_where_a_broken_link_leads(folder, root, tmp_path, symlink, refused):
+    (tmp_path / "mnt").mkdir()  # an empty mount point: the drive isn't there
+    if folder is None:
+        root.rmdir()
+        symlink(root, tmp_path / "mnt" / "w")
+        keys = ["w/a.md", "w/new/a.md"]
+    else:
+        symlink(root / folder, tmp_path / "mnt" / "threads")
+        keys = ["w/threads", "w/threads/a.md", "w/threads/new/a.md"]
+    storage = LocalFiles({"w": root}, links=("threads",))
+    for key in keys:
+        with refused("NOT_FOUND"):
+            storage.write(key, "text\n")
+    assert list((tmp_path / "mnt").iterdir()) == []
+
+
+@pytest.mark.parametrize("to", ["w/archive", "w/archive/t", "w/archive/new/t"])
+def test_nothing_moves_to_where_a_broken_link_leads(to, root, tmp_path, symlink, refused):
+    (tmp_path / "mnt").mkdir()
+    symlink(root / "archive", tmp_path / "mnt" / "archive")
+    (root / "t").mkdir()
+    (root / "t" / "a.md").write_bytes(b"a\n")
+    storage = LocalFiles({"w": root}, links=("archive",))
+    version = storage.read("w/t/a.md").version
+    with refused("NOT_FOUND"):
+        storage.move("w/t/a.md", f"{to}/a.md", version)
+    with refused("NOT_FOUND"):
+        storage.move_prefix("w/t", to)
+    assert (root / "t" / "a.md").read_bytes() == b"a\n"
+    assert list((tmp_path / "mnt").iterdir()) == []
