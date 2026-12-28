@@ -13,8 +13,12 @@ from io import StringIO
 from typing import Any
 
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap, merge_attrib
-from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+from ruamel.yaml.comments import CommentedMap, comment_attrib, merge_attrib
+from ruamel.yaml.scalarstring import (
+    DoubleQuotedScalarString,
+    FoldedScalarString,
+    LiteralScalarString,
+)
 
 from mddb.interface import Code, Refused
 
@@ -51,6 +55,10 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
     if found is not None and found[1] is not None:
         start, end = found[0], found[1]
         text = _text(data, start, end)
+        # Dumping can move an indented comment to under block text, where it
+        # would be part of the value.
+        if "|" in text or ">" in text:
+            text = _outdent_comments(text)
         yaml = _round_trip()
         mapping = _load(yaml, text)
         kept = ""
@@ -71,9 +79,11 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
                     mapping[name] = value
             # A `<<` merge key still supplies it, so write the fields out in its place.
             if merged:
-                mapping = CommentedMap(
+                flat = CommentedMap(
                     [(name, mapping[name]) for name in mapping if name not in removed]
                 )
+                setattr(flat, comment_attrib, mapping.ca)
+                mapping = flat
             block = kept + (_dump(yaml, mapping) if mapping else "")
             block = _keep_comments(text, block, starts)
             return data[:start] + block.replace("\n", newline).encode() + data[end:]
@@ -132,7 +142,13 @@ def _detach_comments(mapping: CommentedMap, name: Any, value: Any) -> None:
     if entry is None or value is None or isinstance(value, list | dict):
         return
     token = entry[2]
-    if token and token.value.startswith("#") and not isinstance(mapping[name], list | dict):
+    # After block text, the token is a comment from a line below it, not one of this line's.
+    block_text = isinstance(mapping[name], LiteralScalarString | FoldedScalarString)
+    if (
+        token
+        and token.value.startswith("#")
+        and not (block_text or isinstance(mapping[name], list | dict))
+    ):
         token.value = token.value.split("\n")[0] + "\n"
         mapping.ca.items[name] = [None, None, token, None]
 
@@ -145,12 +161,41 @@ def _comment_lines(text: str) -> list[str | None]:
     """
     lines = text.split("\n")
     marks = {n: f"#~{n}~" for n, line in enumerate(lines) if line.lstrip().startswith("#")}
-    marked = [line.replace("#", marks[n], 1) if n in marks else line for n, line in enumerate(lines)]
-    values = repr(YAML(typ="safe", pure=True).load("\n".join(marked)))
+    marked = [
+        line.replace("#", marks[n], 1) if n in marks else line for n, line in enumerate(lines)
+    ]
+    values = "\n".join(_strings(YAML(typ="safe", pure=True).load("\n".join(marked))))
     return [
         line.strip() if n in marks and marks[n] not in values else None
         for n, line in enumerate(lines)
     ]
+
+
+def _strings(value: Any) -> set[str]:
+    """The text anywhere in a loaded value.
+
+    Each list and mapping is looked into once: aliases repeat them, and writing
+    them all out can take exponentially long.
+    """
+    found: set[str] = set()
+    seen: set[int] = set()
+    waiting = [value]
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, str):
+            found.add(item)
+        elif isinstance(item, dict | list | tuple | set) and id(item) not in seen:
+            seen.add(id(item))
+            waiting.extend(item)
+            if isinstance(item, dict):
+                waiting.extend(item.values())
+    return found
+
+
+def _outdent_comments(text: str) -> str:
+    """A block with its comment lines moved to the start of the line."""
+    lines = zip(text.split("\n"), _comment_lines(text), strict=True)
+    return "\n".join(line if comment is None else comment for line, comment in lines)
 
 
 def _keep_comments(old: str, new: str, starts: dict[Any, int]) -> str:

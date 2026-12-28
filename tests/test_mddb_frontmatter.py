@@ -213,6 +213,7 @@ def test_frontmatter_through_a_hold(storage):
         ),
         ("s: |\n  # text\nb: 2\n", {"s": None}, "b: 2\n"),
         ("a: old  # why\nb: 2\n", {"a": "new"}, 'a: "new" # why\nb: 2\n'),
+        ("a: |\n  t\n# about b\nb: 2\n", {"a": "new"}, 'a: "new"\n# about b\nb: 2\n'),
         # Left on the field, these comments make ruamel.yaml raise, or write invalid YAML.
         (
             "a: |  # e\n  text\n# about b\nb: 2\n",
@@ -241,6 +242,49 @@ def test_none_removes_a_field_that_a_merge_key_supplies(storage, root, block):
     storage.set_frontmatter("w/a.md", {"x": None}, storage.read("w/a.md").version)
     assert storage.frontmatter("w/a.md").fields == {"base": {"x": 1, "y": 2}, "y": 2}
     assert (root / "a.md").read_bytes().startswith(b"---\n# head\n")
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "base: &d {x: 1}\n<<: *d\nz: 1  # why\n",
+        "base: &d {x: 1}\nz: 1  # why\n<<: *d\n",
+    ],
+)
+def test_a_merge_supplied_field_goes_without_taking_comments(storage, root, block):
+    (root / "a.md").write_bytes(f"---\n{block}---\n".encode())
+    storage.set_frontmatter("w/a.md", {"x": None}, storage.read("w/a.md").version)
+    assert (root / "a.md").read_bytes() == b"---\nbase: {x: 1}\nz: 1  # why\n---\n"
+
+
+def test_nested_aliases_are_not_expanded(storage, root):
+    # Written out in full, the last of these lists has 9**10 items.
+    lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
+    lines += [f"a{n}: &a{n} [{', '.join([f'*a{n - 1}'] * 9)}]" for n in range(1, 10)]
+    block = "# note\n" + "\n".join([*lines, "b: *a9"]) + "\n"
+    (root / "a.md").write_bytes(f"---\n{block}---\n".encode())
+    storage.set_frontmatter("w/a.md", {"z": 1}, storage.read("w/a.md").version)
+    assert (root / "a.md").read_bytes() == f"---\n{block}z: 1\n---\n".encode()
+
+
+@pytest.mark.parametrize(
+    ("block", "fields", "after"),
+    [
+        ("b: |\n  t\nc: \n  # i7\nd: 2\n", {"c": None}, "b: |\n  t\n# i7\nd: 2\n"),
+        (
+            "l:\n  - >\n    t\n  # note\nd: 1\n",
+            {"d": 2},
+            "l:\n- >\n  t\n# note\nd: 2\n",
+        ),
+    ],
+)
+def test_a_comment_does_not_move_into_block_text(storage, root, block, fields, after):
+    (root / "a.md").write_bytes(f"---\n{block}---\n".encode())
+    before = storage.frontmatter("w/a.md")
+    storage.set_frontmatter("w/a.md", fields, before.version)
+    assert (root / "a.md").read_bytes() == f"---\n{after}---\n".encode()
+    kept = {name: value for name, value in before.fields.items() if name not in fields}
+    assert {n: v for n, v in storage.frontmatter("w/a.md").fields.items() if n in kept} == kept
 
 
 @pytest.mark.parametrize(
