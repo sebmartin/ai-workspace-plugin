@@ -36,6 +36,13 @@ def test_exclusive_locks_exclude_each_other(lock_kind, document, refused):
     take(document)
 
 
+def test_leaving_releases_the_lock_while_the_file_stays_open(lock_kind, document):
+    with open(document, "r+b") as first:
+        with locks.locked(first, exclusive=True, timeout=0.05):
+            pass
+        take(document)
+
+
 def test_shared_locks_coexist_and_hold_back_a_writer(document, refused):
     pytest.importorskip("fcntl")
     with open(document, "r+b") as first, locks.locked(first, exclusive=False, timeout=0.05):
