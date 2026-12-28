@@ -179,6 +179,10 @@ class Documents(ABC):
         No versions are checked and nothing is locked. Callers who need to keep
         each other out agree on a document in the folder that stands for it,
         and `hold` that document around the call.
+
+        Windows can't rename a folder while a file in it is open, so there a
+        call made while a document in it is read or written can raise
+        `PermissionError`.
         """
 
 

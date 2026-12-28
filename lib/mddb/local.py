@@ -6,11 +6,15 @@ change is based on, and writes in place. A file is never replaced by another:
 a lock belongs to the file and not to its name, so callers waiting for the old
 file would be let in beside those locking the new one. The cost is that a crash
 during a write can leave a file cut short.
+
+Windows can't rename or delete a file that is open. Locks are in memory there,
+so a caller waits for one before it opens the file.
 """
 
 import errno
 import os
 import re
+import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
@@ -18,7 +22,7 @@ from typing import BinaryIO, Literal
 
 from mddb.interface import Code, Document, Documents, Refused, Replaced, Storage, Written
 from mddb.keys import Workspaces
-from mddb.locks import Identity, identity, locked
+from mddb.locks import Identity, identity, in_memory, locked, locked_unopened
 from mddb.text import Style, decode, encode, lines_of, version_of
 
 # What `os.link` fails with where there are no hard links, or no more of them.
@@ -171,10 +175,40 @@ class _Commands(Documents):
             return nullcontext(False)
         return locked(file, exclusive=exclusive, timeout=self._timeout)
 
+    @contextmanager
+    def _locked_document(
+        self, path: Path, mode: Literal["rb", "r+b"], *, exclusive: bool
+    ) -> Iterator[tuple[BinaryIO, bool]]:
+        """Open the document at `path` and lock it.
+
+        Yields the open file and what `_locked` yields. A lock in memory is
+        waited for with the file closed, and is `STALE` if `path` names another
+        file or none by the time it is had.
+        """
+        found = _identity_at(path) if in_memory() else None
+        if found is None or found in self._held:
+            with (
+                _open_document(path, mode) as file,
+                self._locked(file, exclusive=exclusive) as on_file,
+            ):
+                yield file, on_file
+            return
+        with locked_unopened(found, timeout=self._timeout):
+            if _identity_at(path) != found:
+                raise Refused(Code.STALE)
+            with _open_document(path, mode) as file:
+                yield file, False
+
     def _contents(self, path: Path) -> bytes:
         """The bytes of a document, read while no one is writing it."""
-        with _open_document(path, "rb") as file, self._locked(file, exclusive=False):
-            return file.read()
+        while True:
+            try:
+                with self._locked_document(path, "rb", exclusive=False) as (file, _):
+                    return file.read()
+            except Refused as refused:
+                # Moved while we waited. Look again at what is there now.
+                if refused.code != Code.STALE:
+                    raise
 
     @contextmanager
     def _current(self, key: str, version: str) -> Iterator[tuple[BinaryIO, bytes, bool]]:
@@ -184,15 +218,16 @@ class _Commands(Documents):
         """
         path = self._path(key)
         try:
-            file = _open_document(path, "r+b")
-        except Refused:
+            with self._locked_document(path, "r+b", exclusive=True) as (file, on_file):
+                data = file.read()
+                # The file may have been moved or deleted while we waited for it.
+                if not _still_named(path, file) or version_of(data) != version:
+                    raise Refused(Code.STALE)
+                yield file, data, on_file
+        except Refused as refused:
+            if refused.code != Code.NOT_FOUND:
+                raise
             raise Refused(Code.STALE) from None
-        with file, self._locked(file, exclusive=True) as on_file:
-            data = file.read()
-            # The file may have been moved or deleted while we waited for it.
-            if not _still_named(path, file) or version_of(data) != version:
-                raise Refused(Code.STALE)
-            yield file, data, on_file
 
     def _change(self, key: str, version: str, new: Callable[[bytes], bytes]) -> Written:
         with self._current(key, version) as (file, data, _):
@@ -253,12 +288,11 @@ class LocalFiles(_Commands, Storage):
             # One order for every caller, whatever it calls the files, so that
             # two can't each hold what the other is waiting for.
             for path in sorted(self._path(key) for key in keys):
-                file = stack.enter_context(_open_document(path, "r+b"))
-                if identity(file) in identities:
-                    file.close()  # the file's lock was taken on another open
-                    continue
+                if _identity_at(path) in identities:
+                    continue  # locked already, under another name
+                document = self._locked_document(path, "r+b", exclusive=True)
+                file, on_file = stack.enter_context(document)
                 identities.add(identity(file))
-                on_file = stack.enter_context(self._locked(file, exclusive=True))
                 # The file may have been moved or deleted while we waited for it.
                 if not _still_named(path, file):
                     raise Refused(Code.STALE)
@@ -295,6 +329,15 @@ def _open_document(path: Path, mode: Literal["rb", "r+b"]) -> BinaryIO:
     raise Refused(Code.NOT_FOUND)
 
 
+def _identity_at(path: Path) -> Identity | None:
+    """The identity of the regular file at `path`, or None if there is none."""
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino) if stat.S_ISREG(status.st_mode) else None
+
+
 def _new_document(path: Path) -> BinaryIO:
     """Create the file at `path` and open it, or `EXISTS` if anything is there."""
     try:
@@ -329,8 +372,12 @@ def _move_document(source: Path, target: Path) -> None:
             if os.path.lexists(target):
                 raise Refused(Code.EXISTS) from None
             os.rename(source, target)
-        else:
+            return
+        try:
             os.unlink(source)
+        except OSError:
+            os.unlink(target)  # one document must not be left under two names
+            raise
 
 
 @contextmanager

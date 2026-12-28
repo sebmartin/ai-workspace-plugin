@@ -2,6 +2,7 @@
 
 The lock is in memory where there is no `fcntl` or the file system doesn't
 support `flock`. It then holds back this process only, not other processes.
+Where there is no `fcntl`, the lock can be taken before the file is opened.
 
 `lockf` is not used: its locks belong to the process, so they don't hold back
 one thread from another.
@@ -53,6 +54,29 @@ def locked(file: BinaryIO, *, exclusive: bool, timeout: float) -> Iterator[bool]
             memory.release()
         elif sys.platform != "win32" and fcntl is not None and not file.closed:
             fcntl.flock(file, fcntl.LOCK_UN)
+
+
+def in_memory() -> bool:
+    """Whether every lock is in memory, and so needs no open file."""
+    return fcntl is None
+
+
+@contextmanager
+def locked_unopened(file: Identity, *, timeout: float) -> Iterator[None]:
+    """Hold the lock in memory on a file that the caller has not opened yet.
+
+    Only for where `in_memory` is true. `BUSY` after `timeout` seconds.
+    """
+    memory = _memory.setdefault(file, threading.Lock())
+    deadline = time.monotonic() + timeout
+    while not memory.acquire(blocking=False):
+        _pause()
+        if time.monotonic() >= deadline:
+            raise Refused(Code.BUSY)
+    try:
+        yield
+    finally:
+        memory.release()
 
 
 def _acquire(file: BinaryIO, exclusive: bool, timeout: float) -> "threading.Lock | None":

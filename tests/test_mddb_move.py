@@ -10,6 +10,34 @@ import pytest
 BINARY = b"\x00\xff\r\nbytes"
 
 
+@pytest.fixture
+def windows_sharing(monkeypatch):
+    """Locks in memory, and no renaming or removing of what is open, as on Windows."""
+    from mddb import local, locks
+
+    files = []
+
+    def tracked_open(path, mode):
+        files.append(open(path, mode))  # noqa: SIM115
+        return files[-1]
+
+    def refusing(call):
+        def checked(source, *args, **kwargs):
+            named = [Path(source), *Path(source).rglob("*")]
+            for file in [file for file in files if not file.closed]:
+                status = os.fstat(file.fileno())
+                if any(os.path.samestat(status, os.stat(path)) for path in named):
+                    raise PermissionError(errno.EACCES, "the file is open", str(source))
+            return call(source, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(locks, "fcntl", None)
+    monkeypatch.setattr(local, "open", tracked_open, raising=False)
+    for name in ("link", "rename", "unlink"):
+        monkeypatch.setattr(os, name, refusing(getattr(os, name)))
+
+
 def tree(root: Path) -> dict[str, bytes | None]:
     """Everything under `root`: each file's bytes, and None for a folder."""
     return {
@@ -153,3 +181,63 @@ def test_a_waiting_write_never_follows_the_file(storage, root, refused, blocked,
             waiting.result(5)
     assert not (root / "d/a.md").exists()
     assert all(p.read_bytes() == b"old\n" for p in root.rglob("*.md"))
+
+
+@pytest.mark.parametrize("waiter", ["write", "read", "hold"])
+@pytest.mark.parametrize("change", ["move", "delete", "move_prefix"])
+def test_a_waiting_caller_has_the_file_closed(
+    storage, root, refused, blocked, windows_sharing, change, waiter
+):
+    (root / "d").mkdir()
+    (root / "d/a.md").write_bytes(b"old\n")
+    version = storage.read("w/d/a.md").version
+
+    def wait() -> None:
+        if waiter == "write":
+            storage.write("w/d/a.md", "lost\n", version)
+        elif waiter == "read":
+            storage.read("w/d/a.md")
+        else:
+            with storage.hold("w/d/a.md"):
+                pass
+
+    with ThreadPoolExecutor() as pool:
+        with storage.hold("w/d/a.md") as held:
+            waiting = pool.submit(wait)
+            assert blocked.wait(5)
+            if change == "move":
+                held.move("w/d/a.md", "w/b.md", version)
+            elif change == "delete":
+                held.delete("w/d/a.md", version)
+            else:
+                held.move_prefix("w/d", "w/e")
+        with refused("NOT_FOUND" if waiter == "read" else "STALE"):
+            waiting.result(5)
+    assert all(p.read_bytes() == b"old\n" for p in root.rglob("*.md"))
+
+
+def test_a_waiting_read_finds_the_document_now_at_its_key(storage, root, blocked, windows_sharing):
+    version = storage.write("w/a.md", "old\n").version
+    with ThreadPoolExecutor() as pool:
+        with storage.hold("w/a.md") as held:
+            waiting = pool.submit(storage.read, "w/a.md")
+            assert blocked.wait(5)
+            held.move("w/a.md", "w/b.md", version)
+            held.write("w/a.md", "new\n")
+        assert waiting.result(5).content == "new\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a move is one rename there")
+def test_a_move_that_cannot_remove_the_old_name(storage, root, monkeypatch):
+    unlink = os.unlink
+
+    def keep_the_source(path, *args, **kwargs):
+        if Path(path).name == "a.md":
+            raise PermissionError(errno.EACCES, "read-only folder")
+        unlink(path, *args, **kwargs)
+
+    version = storage.write("w/a.md", "a\n").version
+    monkeypatch.setattr(os, "unlink", keep_the_source)
+    with pytest.raises(PermissionError):
+        storage.move("w/a.md", "w/new/b.md", version)
+    assert tree(root) == {"a.md": b"a\n"}
