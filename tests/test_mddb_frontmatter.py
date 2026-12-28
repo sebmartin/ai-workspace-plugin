@@ -1,0 +1,194 @@
+"""Reading and rewriting the block of fields at the top of a document."""
+
+import datetime
+
+import pytest
+
+BOM = b"\xef\xbb\xbf"
+LONG = "word " * 59 + "stop."  # 300 characters
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"\n\n\nbody\n", b"body", b"", b"a\r\nb\r\n", b"a\r\nb\nc\r\n", b"---\nx\n---\n"],
+)
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n"])
+def test_the_body_is_byte_identical(storage, root, body, eol):
+    head = eol.join([b"---", b"title: old", b"---  ", b""])
+    (root / "a.md").write_bytes(head + body)
+    storage.set_frontmatter("w/a.md", {"title": "new"}, storage.read("w/a.md").version)
+    expected = eol.join([b"---", b'title: "new"', b"---  ", b""])
+    assert (root / "a.md").read_bytes() == expected + body
+
+
+def test_untouched_fields_keep_order_quoting_and_length(storage, root):
+    kept = f"zeta: 'single'\n# a comment\nalpha: plain\nlong: {LONG}\n".encode()
+    (root / "a.md").write_bytes(b"---\n" + kept + b"---\nbody\n")
+    written = storage.set_frontmatter("w/a.md", {"new": 1}, storage.read("w/a.md").version)
+    assert (root / "a.md").read_bytes() == b"---\n" + kept + b"new: 1\n---\nbody\n"
+    assert written.version == storage.read("w/a.md").version
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Fix login bug #42: again",
+        "2026-01-01",
+        "yes",
+        "a\nb",
+        'quo"te \\',
+        "émoji 🎉",
+        LONG,
+        "a\r\nb\u2028c\x85d\n---\ne",
+    ],
+)
+def test_text_reads_back_whole(storage, value):
+    version = storage.write("w/a.md", "body\n").version
+    nested = {"z": value, "a": [value]}
+    fields = {"title": value, "list": [value], "map": nested}
+    storage.set_frontmatter("w/a.md", fields, version)
+    assert storage.frontmatter("w/a.md", "title").fields == {"title": value}
+    read = storage.frontmatter("w/a.md").fields
+    assert read == fields
+    assert list(read["map"]) == ["z", "a"]
+
+
+def test_fields_come_back_as_plain_values_with_the_version(storage, root):
+    (root / "a.md").write_bytes(b"---\nn: 3\ntags:\n- x\nwhen: 2026-01-02\n---\nbody\n")
+    found = storage.frontmatter("w/a.md")
+    assert found.fields == {"n": 3, "tags": ["x"], "when": datetime.date(2026, 1, 2)}
+    assert found.version == storage.read("w/a.md").version
+    assert storage.frontmatter("w/a.md", "gone").fields == {}
+
+
+def test_none_removes_a_field(storage, root):
+    (root / "a.md").write_bytes(b"---\na: 1\nb: 2\n---\nbody\n")
+    version = storage.read("w/a.md").version
+    version = storage.set_frontmatter("w/a.md", {"a": None}, version).version
+    assert (root / "a.md").read_bytes() == b"---\nb: 2\n---\nbody\n"
+    storage.set_frontmatter("w/a.md", {"b": None}, version)
+    assert (root / "a.md").read_bytes() == b"---\n---\nbody\n"
+
+
+@pytest.mark.parametrize(
+    "before",
+    [b"---\ntags:\n  - x\n---\nbody\n", b"---\n---\nbody\n", b"body\n", b"---\n- a\n---\n"],
+)
+def test_removing_an_absent_field_changes_nothing(storage, root, before):
+    (root / "a.md").write_bytes(before)
+    version = storage.read("w/a.md").version
+    assert storage.set_frontmatter("w/a.md", {"gone": None}, version).version == version
+    assert (root / "a.md").read_bytes() == before
+
+
+def test_write_with_fields(storage, root, refused):
+    fields = {"title": "T: #1", "n": 3, "gone": None}
+    written = storage.write("w/a.md", "body\n", fields=fields)
+    assert (root / "a.md").read_bytes() == b'---\ntitle: "T: #1"\nn: 3\n---\nbody\n'
+    (root / "a.md").write_bytes(b"old\r\n")
+    with refused("STALE"):
+        storage.write("w/a.md", "new\n", written.version, fields={"n": 1})
+    storage.write("w/a.md", "new\n", storage.read("w/a.md").version, fields={"n": 1})
+    assert (root / "a.md").read_bytes() == b"---\r\nn: 1\r\n---\r\nnew\r\n"
+    storage.write("w/b.md", "body\n", fields={"gone": None})
+    assert (root / "b.md").read_bytes() == b"body\n"
+    with pytest.raises(ValueError):
+        storage.write("w/c.md", b"body\n", fields={"n": 1})
+    assert not (root / "c.md").exists()
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "title: a: b",
+        "title: [",
+        "a: 1\na: 2",
+        "created: 2026-02-31",
+        "**Status**: done",
+    ],
+)
+def test_an_invalid_block_is_refused(storage, root, refused, block):
+    data = f"---\n{block}\n---\nbody\n".encode()
+    (root / "a.md").write_bytes(data)
+    version = storage.read("w/a.md").version
+    with refused("FRONTMATTER_UNPARSEABLE") as info:
+        storage.frontmatter("w/a.md")
+    assert "not valid YAML" in info.value.message
+    for fields in ({"title": "T"}, {"gone": None}):
+        with refused("FRONTMATTER_UNPARSEABLE") as info:
+            storage.set_frontmatter("w/a.md", fields, version)
+        assert "not valid YAML" in info.value.message
+    assert (root / "a.md").read_bytes() == data
+    assert storage.read("w/a.md").content == data.decode()
+
+
+@pytest.mark.parametrize("data", [b"---\ntitle: x\nbody\n", b"---", b"---\n"])
+def test_a_block_with_no_closing_line(storage, root, refused, data):
+    (root / "a.md").write_bytes(data)
+    found = storage.frontmatter("w/a.md")
+    assert found.fields == {}
+    for fields in ({"title": "T"}, {"gone": None}):
+        with refused("FRONTMATTER_UNPARSEABLE") as info:
+            storage.set_frontmatter("w/a.md", fields, found.version)
+        assert "no closing" in info.value.message
+    assert (root / "a.md").read_bytes() == data
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (b"---\n---\nx", b'---\ntitle: "T"\n---\nx'),
+        (b"x\n", b'---\ntitle: "T"\n---\nx\n'),
+        (b"", b'---\ntitle: "T"\n---\n'),
+        (b"---\n- a\n---\nx", b'---\ntitle: "T"\n---\n---\n- a\n---\nx'),
+        (b"---\n~\n---\nx", b'---\ntitle: "T"\n---\n---\n~\n---\nx'),
+        (b"---\n# note\n---\nx", b'---\n# note\ntitle: "T"\n---\nx'),
+    ],
+)
+def test_blocks_without_fields(storage, root, before, after):
+    (root / "a.md").write_bytes(before)
+    found = storage.frontmatter("w/a.md")
+    assert found.fields == {}
+    storage.set_frontmatter("w/a.md", {"title": "T"}, found.version)
+    assert (root / "a.md").read_bytes() == after
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (b"---\ntitle: old\n---\nx\n", b'---\ntitle: "T"\n---\nx\n'),
+        (b"x\n", b'---\ntitle: "T"\n---\nx\n'),
+    ],
+)
+def test_a_byte_order_mark_is_kept(storage, root, before, after):
+    (root / "a.md").write_bytes(BOM + before)
+    found = storage.frontmatter("w/a.md")
+    assert found.fields == ({"title": "old"} if before.startswith(b"---") else {})
+    storage.set_frontmatter("w/a.md", {"title": "T"}, found.version)
+    assert (root / "a.md").read_bytes() == BOM + after
+    assert storage.frontmatter("w/a.md").fields == {"title": "T"}
+
+
+def test_frontmatter_refuses_binary_missing_and_old(storage, root, refused):
+    data = b"---\na: \0\n---\n"
+    (root / "a.md").write_bytes(data)
+    version = storage.read("w/a.md").version
+    with refused("BINARY"):
+        storage.frontmatter("w/a.md")
+    with refused("BINARY"):
+        storage.set_frontmatter("w/a.md", {"a": 1}, version)
+    assert (root / "a.md").read_bytes() == data
+    with refused("NOT_FOUND"):
+        storage.frontmatter("w/none.md")
+    with refused("STALE"):
+        storage.set_frontmatter("w/a.md", {"a": 1}, "old")
+
+
+def test_frontmatter_through_a_hold(storage):
+    storage.write("w/a.md", "body\n")
+    with storage.hold("w/a.md") as held:
+        version = held.frontmatter("w/a.md").version
+        held.set_frontmatter("w/a.md", {"n": 1}, version)
+        assert held.frontmatter("w/a.md").fields == {"n": 1}
+    with pytest.raises(RuntimeError):
+        held.frontmatter("w/a.md")

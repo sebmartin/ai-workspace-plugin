@@ -1,9 +1,11 @@
 """What callers of mddb see."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 
 class Code(StrEnum):
@@ -61,6 +63,14 @@ class Replaced(Written):
     count: int  # matches replaced
 
 
+@dataclass(frozen=True)
+class Frontmatter:
+    """The fields at the top of a document, with its version."""
+
+    version: str
+    fields: dict[str, Any]
+
+
 class Documents(ABC):
     r"""Named documents that can be read and changed.
 
@@ -103,7 +113,13 @@ class Documents(ABC):
         """
 
     @abstractmethod
-    def write(self, key: str, content: str | bytes, version: str | None = None) -> Written:
+    def write(
+        self,
+        key: str,
+        content: str | bytes,
+        version: str | None = None,
+        fields: Mapping[str, Any] | None = None,
+    ) -> Written:
         r"""Replace a document, or create one when no version is given.
 
         A create is `EXISTS` if anything is already there, and never
@@ -118,6 +134,9 @@ class Documents(ABC):
         and byte order mark of the document it replaces, or with `\n` endings
         when it is new or replaces a binary document. Text that cannot be
         encoded raises `UnicodeEncodeError` before anything is touched.
+
+        `fields` are put above the text as its frontmatter block, leaving out
+        those that are `None`. With bytes they raise `ValueError`.
         """
 
     @abstractmethod
@@ -183,6 +202,29 @@ class Documents(ABC):
         Windows can't rename a folder while a file in it is open, so there a
         call made while a document in it is read or written can raise
         `PermissionError`.
+        """
+
+    @abstractmethod
+    def frontmatter(self, key: str, field: str | None = None) -> Frontmatter:
+        """The fields of a document, or the one named, if it is there.
+
+        The frontmatter block is the YAML mapping between a first line of `---`
+        and the next line of `---`. A document without one has no fields. A
+        block that isn't valid YAML is `FRONTMATTER_UNPARSEABLE`, and a binary
+        document is `BINARY`.
+        """
+
+    @abstractmethod
+    def set_frontmatter(self, key: str, fields: Mapping[str, Any], version: str) -> Written:
+        """Set fields of a document, and remove those given as `None`.
+
+        A document with no frontmatter block gets one. Only the block is
+        rewritten: the rest of the document stays the same, byte for byte, and
+        fields not given keep their value, order and quoting.
+
+        `STALE` as for `write`, and `BINARY` for a binary document. It is
+        `FRONTMATTER_UNPARSEABLE` for a block that isn't valid YAML or has no
+        closing line. `edit` can repair such a block.
         """
 
 

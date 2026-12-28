@@ -18,9 +18,19 @@ import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import Any, BinaryIO, Literal
 
-from mddb.interface import Code, Document, Documents, Refused, Replaced, Storage, Written
+from mddb.frontmatter import load, render, update
+from mddb.interface import (
+    Code,
+    Document,
+    Documents,
+    Frontmatter,
+    Refused,
+    Replaced,
+    Storage,
+    Written,
+)
 from mddb.keys import Workspaces
 from mddb.locks import Identity, identity, in_memory, locked, locked_unopened
 from mddb.text import Style, decode, encode, lines_of, version_of
@@ -49,7 +59,17 @@ class _Commands(Documents):
         end = None if limit is None else offset - 1 + limit
         return Document(version, len(data), "".join(lines[offset - 1 : end]), len(lines))
 
-    def write(self, key: str, content: str | bytes, version: str | None = None) -> Written:
+    def write(
+        self,
+        key: str,
+        content: str | bytes,
+        version: str | None = None,
+        fields: Mapping[str, Any] | None = None,
+    ) -> Written:
+        if fields is not None:
+            if isinstance(content, bytes):
+                raise ValueError("fields go above text, not bytes")
+            content = render(fields) + content
         if version is None:
             return self._create(key, content)
 
@@ -148,6 +168,24 @@ class _Commands(Documents):
             raise Refused(Code.EXISTS)
         with _folders_for(target), _refusing_renames():
             os.rename(source, target)
+
+    def frontmatter(self, key: str, field: str | None = None) -> Frontmatter:
+        data = self._contents(self._path(key))
+        if decode(data) is None:
+            raise Refused(Code.BINARY)
+        fields = load(data)
+        if field is not None:
+            fields = {field: fields[field]} if field in fields else {}
+        return Frontmatter(version_of(data), fields)
+
+    def set_frontmatter(self, key: str, fields: Mapping[str, Any], version: str) -> Written:
+        def changed(data: bytes) -> bytes:
+            decoded = decode(data)
+            if decoded is None:
+                raise Refused(Code.BINARY)
+            return update(data, fields, decoded[1].newline)
+
+        return self._change(key, version, changed)
 
     def _create(self, key: str, content: str | bytes) -> Written:
         path = self._path(key)
