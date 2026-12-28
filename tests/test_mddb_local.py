@@ -491,3 +491,15 @@ def test_a_change_that_cannot_be_written_keeps_the_old_text(root):
     )
     assert ran.stdout == f"{errno.EFBIG}\n"
     assert (root / "a.md").read_bytes() == old
+
+
+def test_the_version_is_checked_once_the_lock_is_had(lock_kind, storage, root, refused, blocked):
+    version = storage.write("w/a.md", "old\n").version
+    with ThreadPoolExecutor() as pool:
+        with storage.hold("w/a.md") as held:
+            waiting = pool.submit(storage.write, "w/a.md", "lost\n", version)
+            assert blocked.wait(5)
+            held.write("w/a.md", "theirs\n", version)
+        with refused("STALE"):
+            waiting.result(5)
+    assert (root / "a.md").read_bytes() == b"theirs\n"
