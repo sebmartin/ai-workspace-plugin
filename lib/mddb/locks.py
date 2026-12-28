@@ -9,6 +9,7 @@ one thread from another.
 
 import errno
 import os
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -50,7 +51,7 @@ def locked(file: BinaryIO, *, exclusive: bool, timeout: float) -> Iterator[bool]
     finally:
         if memory is not None:
             memory.release()
-        elif fcntl is not None and not file.closed:
+        elif sys.platform != "win32" and fcntl is not None and not file.closed:
             fcntl.flock(file, fcntl.LOCK_UN)
 
 
@@ -59,7 +60,8 @@ def _acquire(file: BinaryIO, exclusive: bool, timeout: float) -> "threading.Lock
     deadline = time.monotonic() + timeout
     memory = None if fcntl is not None else _memory_lock(file)
     while True:
-        if fcntl is not None and memory is None:
+        # Pyright checks `sys.platform`, not `fcntl`, to skip this on Windows.
+        if sys.platform != "win32" and fcntl is not None and memory is None:
             kind = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
             try:
                 fcntl.flock(file, kind | fcntl.LOCK_NB)
