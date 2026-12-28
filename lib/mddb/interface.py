@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 
 class Code(StrEnum):
@@ -69,6 +69,34 @@ class Frontmatter:
 
     version: str
     fields: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Found:
+    """A document that `glob` found."""
+
+    key: str
+    modified: float | None  # seconds since the epoch
+
+
+@dataclass(frozen=True)
+class GrepLine:
+    """A line that `grep` found, or one beside it."""
+
+    key: str
+    line: int  # counted from 1
+    text: str  # without its line break; the match itself with only_matching
+    match: bool  # False for a context line
+
+
+@dataclass(frozen=True)
+class GrepResult:
+    """What `grep` found. The output mode fills one of the first three."""
+
+    keys: list[str]
+    lines: list[GrepLine]
+    counts: dict[str, int]  # matching lines in each document
+    more: bool  # the limit left results out
 
 
 class Documents(ABC):
@@ -225,6 +253,59 @@ class Documents(ABC):
         `STALE` as for `write`, and `BINARY` for a binary document. It is
         `FRONTMATTER_UNPARSEABLE` for a block that isn't valid YAML or has no
         closing line. `edit` can repair such a block.
+        """
+
+    @abstractmethod
+    def glob(self, pattern: str, path: str) -> list[Found]:
+        """The documents under `path` whose names match `pattern`, in name order.
+
+        `pattern` is matched against each key from `path` on: `*`, `?` and
+        `[...]` match within one part, `**` stands for any number of parts and
+        `{a,b}` for either. A `path` that is a document is matched by its name.
+
+        Names starting with a dot and `node_modules` are skipped below `path`.
+        Symlinks are not followed, apart from the `links` folders. A `path`
+        with neither a document nor a folder is `NOT_FOUND`. Nothing is locked.
+        """
+
+    @abstractmethod
+    def grep(
+        self,
+        pattern: str,
+        path: str,
+        *,
+        glob: str | None = None,
+        type: str | None = None,
+        output_mode: Literal["files_with_matches", "content", "count"] = "files_with_matches",
+        before: int = 0,
+        after: int = 0,
+        ignore_case: bool = False,
+        only_matching: bool = False,
+        multiline: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> GrepResult:
+        r"""Search the documents at and under `path` with a regular expression.
+
+        `pattern` is a Python `re` pattern. Don't use lookaround or
+        backreferences in it. It is run on each line, without its line break.
+        With `multiline` it is run on the whole text, where `.` matches a line
+        break too and `^` and `$` match at every line.
+
+        `glob` keeps the documents whose name matches it, or whose key from
+        `path` on does when it has a `/`. `type` keeps those of a file type,
+        such as `py` or `yaml`.
+
+        `files_with_matches` gives keys, `count` the number of matching lines
+        in each document, and `content` the lines, with `before` and `after`
+        lines of context. `only_matching` gives each match in place of its
+        line, without context, and leaves out empty ones. `offset` entries are
+        skipped and at most `limit` given. A negative number or an unknown
+        `output_mode` raises `ValueError`.
+
+        Documents are skipped as for `glob`, and so are binary ones and any
+        that can't be read. A `pattern` that `re` rejects is `BAD_PATTERN`.
+        Nothing is locked.
         """
 
 

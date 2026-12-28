@@ -25,7 +25,10 @@ from mddb.interface import (
     Code,
     Document,
     Documents,
+    Found,
     Frontmatter,
+    GrepLine,
+    GrepResult,
     Refused,
     Replaced,
     Storage,
@@ -33,6 +36,7 @@ from mddb.interface import (
 )
 from mddb.keys import Workspaces
 from mddb.locks import Identity, identity, in_memory, locked, locked_unopened
+from mddb.search import grep_text, matches_glob, matches_type, text_at, walk
 from mddb.text import Style, decode, encode, lines_of, version_of
 
 # What `os.link` fails with where there are no hard links, or no more of them.
@@ -186,6 +190,84 @@ class _Commands(Documents):
             return update(data, fields, decoded[1].newline)
 
         return self._change(key, version, changed)
+
+    def glob(self, pattern: str, path: str) -> list[Found]:
+        found: list[Found] = []
+        for key, relative, file in self._walk(path):
+            if matches_glob(relative, pattern):
+                with suppress(OSError):  # gone since the walk
+                    found.append(Found(key, file.stat().st_mtime))
+        return found
+
+    def grep(
+        self,
+        pattern: str,
+        path: str,
+        *,
+        glob: str | None = None,
+        type: str | None = None,
+        output_mode: Literal["files_with_matches", "content", "count"] = "files_with_matches",
+        before: int = 0,
+        after: int = 0,
+        ignore_case: bool = False,
+        only_matching: bool = False,
+        multiline: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> GrepResult:
+        if output_mode not in ("files_with_matches", "content", "count"):
+            raise ValueError(f"unknown output_mode: {output_mode!r}")
+        if min(before, after, offset) < 0 or (limit is not None and limit < 0):
+            raise ValueError("before, after, offset and limit can't be negative")
+        flags = re.IGNORECASE if ignore_case else 0
+        if multiline:
+            flags |= re.MULTILINE | re.DOTALL
+        regex = _compile(pattern, flags)
+        end = None if limit is None else offset + limit
+        keys: list[str] = []
+        lines: list[GrepLine] = []
+        counts: dict[str, int] = {}
+        for key, relative, file in self._walk(path):
+            name = relative.rsplit("/", 1)[-1]
+            if glob is not None and not matches_glob(relative if "/" in glob else name, glob):
+                continue
+            if type is not None and not matches_type(name, type):
+                continue
+            text = text_at(file)
+            if text is None:
+                continue
+            count, entries = grep_text(
+                key,
+                text,
+                regex,
+                multiline=multiline,
+                only_matching=only_matching,
+                before=before,
+                after=after,
+            )
+            if not count:
+                continue
+            if output_mode == "content":
+                lines += entries
+            elif output_mode == "count":
+                counts[key] = count
+            else:
+                keys.append(key)
+            # One entry past the limit is enough to know that there are more.
+            if end is not None and len(keys) + len(lines) + len(counts) > end:
+                break
+        more = end is not None and len(keys) + len(lines) + len(counts) > end
+        return GrepResult(
+            keys[offset:end], lines[offset:end], dict(list(counts.items())[offset:end]), more
+        )
+
+    def _walk(self, path: str) -> Iterator[tuple[str, str, Path]]:
+        """What `walk` yields, with each key from `path` on as well."""
+        self._path(path)  # a held object refuses calls once its block has ended
+        base = self._places.normalise(path)
+        for key, file in walk(self._places, base):
+            relative = key.rsplit("/", 1)[-1] if key == base else key[len(base) + 1 :]
+            yield key, relative, file
 
     def _create(self, key: str, content: str | bytes) -> Written:
         path = self._path(key)
