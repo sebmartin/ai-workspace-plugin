@@ -168,3 +168,26 @@ def test_the_object_refuses_calls_after_the_block(storage, root):
         held.write("w/a.md", "two\n", version)
     storage.write("w/a.md", "three\n", version)
     assert (root / "a.md").read_bytes() == b"three\n"
+
+
+def test_two_names_for_one_file_do_not_change_the_order(storage, root, monkeypatch):
+    """As with letter case on a Mac, where `realpath` keeps each spelling."""
+    (root / "b.md").write_bytes(b"b\n")
+    (root / "c.md").write_bytes(b"c\n")
+    try:
+        os.link(root / "b.md", root / "a.md")
+        os.link(root / "b.md", root / "d.md")
+    except OSError:
+        pytest.skip("there are no hard links here")
+    real = local.locked
+    order: list[int] = []
+
+    def record(file, **kwargs):
+        order.append(os.fstat(file.fileno()).st_ino)
+        return real(file, **kwargs)
+
+    monkeypatch.setattr(local, "locked", record)
+    for keys in (("w/a.md", "w/c.md"), ("w/c.md", "w/d.md")):
+        with storage.hold(*keys):
+            pass
+    assert order[:2] == order[2:]

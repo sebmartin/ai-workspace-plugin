@@ -446,9 +446,11 @@ class LocalFiles(_Commands, Storage):
     def hold(self, *keys: str) -> Iterator[Documents]:
         identities: set[Identity] = set()
         with ExitStack() as stack:
-            # One order for every caller, whatever it calls the files, so that
-            # two can't each hold what the other is waiting for.
-            for path in sorted(self._path(key) for key in keys):
+            # One order for every caller, so that two can't each hold what the
+            # other is waiting for. By file and not by path: one file can have
+            # two paths, as where letter case is ignored.
+            paths = [self._path(key) for key in keys]
+            for path in sorted(paths, key=lambda path: _identity_at(path) or (0, 0)):
                 if _identity_at(path) in identities:
                     continue  # locked already, under another name
                 document = self._locked_document(path, "r+b", exclusive=True)
