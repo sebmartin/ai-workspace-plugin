@@ -11,7 +11,7 @@ during a write can leave a file cut short.
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import BinaryIO, Literal
 
@@ -180,6 +180,23 @@ class _Commands(Documents):
         return self._change(key, version, changed)
 
 
+class _Held(_Commands):
+    """What `hold` gives its block."""
+
+    def __init__(self, places: Workspaces, timeout: float, held: frozenset[Identity]):
+        super().__init__(places, timeout, held)
+        self._ended = False
+
+    def close(self) -> None:
+        """Refuse calls from now on: the locks are about to be released."""
+        self._ended = True
+
+    def _path(self, key: str) -> Path:
+        if self._ended:
+            raise RuntimeError("this hold has ended")
+        return super()._path(key)
+
+
 class LocalFiles(_Commands, Storage):
     """Storage in folders on this machine.
 
@@ -195,6 +212,29 @@ class LocalFiles(_Commands, Storage):
         lock_timeout: float = 10.0,
     ):
         super().__init__(Workspaces(workspaces, links), lock_timeout)
+
+    @contextmanager
+    def hold(self, *keys: str) -> Iterator[Documents]:
+        identities: set[Identity] = set()
+        with ExitStack() as stack:
+            # One order for every caller, whatever it calls the files, so that
+            # two can't each hold what the other is waiting for.
+            for path in sorted(self._path(key) for key in keys):
+                file = stack.enter_context(_open_document(path, "r+b"))
+                if identity(file) in identities:
+                    continue
+                identities.add(identity(file))
+                on_file = stack.enter_context(self._locked(file, exclusive=True))
+                # The file may have been moved or deleted while we waited for it.
+                if not _still_named(path, file):
+                    raise Refused(Code.STALE)
+                if not on_file:
+                    file.close()  # Windows can't rename a file that is open
+            held = _Held(self._places, self._timeout, frozenset(identities))
+            try:
+                yield held
+            finally:
+                held.close()
 
 
 def _newlines(text: str) -> str:

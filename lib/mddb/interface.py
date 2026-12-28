@@ -1,6 +1,7 @@
 """What callers of mddb see."""
 
 from abc import ABC, abstractmethod
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -155,3 +156,22 @@ class Documents(ABC):
 
 class Storage(Documents):
     """Documents in a place that callers share."""
+
+    @abstractmethod
+    def hold(self, *keys: str) -> AbstractContextManager[Documents]:
+        """Keep documents locked across several calls.
+
+        The block gets an object with the commands of `Documents`. Through it
+        the held documents are read and changed without being locked again, and
+        other documents are locked for each call as usual. A change still names
+        the version it is based on. After the block the object raises
+        `RuntimeError`.
+
+        Each key must name a document, or the call is `NOT_FOUND`. One that is
+        moved or deleted while the call waits for it is `STALE`. Calls that
+        hold the same documents don't block each other, in whatever order they
+        name them.
+
+        Inside the block, use the object for a held document. A call on it
+        through this storage waits for the block to end, and so is `BUSY`.
+        """
