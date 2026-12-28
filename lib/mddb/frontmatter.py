@@ -9,7 +9,7 @@ import codecs
 import copy
 import sys
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from io import StringIO
 from typing import Any
 
@@ -43,7 +43,8 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
 
     The block is written with `newline` endings. A document that has none gets
     one, and every byte outside it stays as it was. A comment on a line of its
-    own stays in the block whichever fields change.
+    own stays in the block whichever fields change. A block that can't be
+    rewritten without changing another field is `FRONTMATTER_UNPARSEABLE`.
     """
     found = _find(data)
     if found is not None and found[1] is None:
@@ -87,7 +88,7 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
                 setattr(flat, comment_attrib, mapping.ca)
                 mapping = flat
             block = kept + (_dump(yaml, mapping) if mapping else "")
-            block = _keep_comments(text, block, starts)
+            block = _checked(text, block, starts, present, given.keys())
             return data[:start] + block.replace("\n", newline).encode() + data[end:]
 
     mark = codecs.BOM_UTF8 if data.startswith(codecs.BOM_UTF8) else b""
@@ -229,6 +230,55 @@ def _keep_comments(old: str, new: str, starts: dict[Any, int]) -> str:
     for index in sorted(above, reverse=True):
         lines[index:index] = above[index]
     return "\n".join(lines)
+
+
+def _checked(
+    old: str, new: str, starts: dict[Any, int], present: dict[str, Any], given: Set[str]
+) -> str:
+    """`new` with the comments of `old`, if no field outside `given` changed.
+
+    `ruamel.yaml` can dump some blocks with other values, or as invalid YAML.
+    """
+    try:
+        block = _keep_comments(old, new, starts)
+        value = YAML(typ="safe", pure=True).load(block)
+    except Exception:  # as in `_load`
+        value, block = None, None
+    if block is not None:
+        after = value if isinstance(value, dict) else {}
+        others = [{n: v for n, v in f.items() if n not in given} for f in (present, after)]
+        if _same(*others):
+            return block
+    raise _refusal("can't be rewritten without changing other fields")
+
+
+def _same(first: Any, second: Any) -> bool:
+    """Whether two loaded values are alike.
+
+    Each pair of lists or mappings is compared once, since aliases repeat them
+    and can make them hold themselves, which `==` can't cope with.
+    """
+    seen: set[tuple[int, int]] = set()
+    waiting = [(first, second)]
+    while waiting:
+        one, other = waiting.pop()
+        if type(one) is not type(other):
+            return False
+        if isinstance(one, dict | list | tuple):
+            if (id(one), id(other)) in seen:
+                continue
+            seen.add((id(one), id(other)))
+            if len(one) != len(other):
+                return False
+            if isinstance(one, dict):
+                if one.keys() != other.keys():
+                    return False
+                waiting.extend((item, other[name]) for name, item in one.items())
+            else:
+                waiting.extend(zip(one, other, strict=True))
+        elif one != other and (one == one or other == other):  # NaN isn't itself
+            return False
+    return True
 
 
 def _load(yaml: YAML, text: str) -> Any:

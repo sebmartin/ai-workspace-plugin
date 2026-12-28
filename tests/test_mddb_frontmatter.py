@@ -309,3 +309,27 @@ def test_one_date_in_two_fields_is_written_out_twice(storage, root):
     storage.set_frontmatter("w/a.md", {"f": day, "g": day}, version)
     assert b"&" not in (root / "a.md").read_bytes()
     assert storage.frontmatter("w/a.md").fields["g"] == day
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "summary: >-\n  A long description \n# state of the work\nstate: open\n",
+        "related: # threads\n- {}\n- one\n- two\n",
+        "r: # c\n- {}\n- x\n- k: 1\n- a: 2\n",
+        "a: &a [*a]\n",
+    ],
+    ids=["folded", "joined", "invalid", "holds-itself"],
+)
+def test_a_rewrite_that_would_change_another_field_is_refused(storage, root, refused, block):
+    data = f"---\n{block}---\nbody\n".encode()
+    (root / "a.md").write_bytes(data)
+    with refused("FRONTMATTER_UNPARSEABLE"):
+        storage.set_frontmatter("w/a.md", {"title": "t"}, storage.read("w/a.md").version)
+    assert (root / "a.md").read_bytes() == data
+
+
+def test_a_value_unequal_to_itself_does_not_stop_a_rewrite(storage, root):
+    (root / "a.md").write_bytes(b"---\nn: [.nan]\n---\n")
+    storage.set_frontmatter("w/a.md", {"z": 1}, storage.read("w/a.md").version)
+    assert (root / "a.md").read_bytes() == b"---\nn: [.nan]\nz: 1\n---\n"
