@@ -150,7 +150,7 @@ class _Commands(Documents):
         with self._current(key, version) as (file, _, on_file), self._folders_for(target):
             if not on_file:
                 file.close()  # Windows can't rename a file that is open
-            _move_document(source, target)
+            _move_document(source, target, self._claimed)
         return Written(version=version)
 
     def delete(self, key: str, version: str) -> None:
@@ -273,7 +273,17 @@ class _Commands(Documents):
     def _create(self, key: str, content: str | bytes) -> Written:
         path = self._path(key)
         data = content if isinstance(content, bytes) else encode(content, Style())
-        with self._folders_for(path), self._locked_new_document(path) as file:
+        with self._folders_for(path), self._claimed(path) as file:
+            _overwrite(file, data)
+        return Written(version=version_of(data))
+
+    @contextmanager
+    def _claimed(self, path: Path) -> Iterator[BinaryIO]:
+        """A new empty document at `path`, locked, or `EXISTS`.
+
+        It is removed again if the block raises.
+        """
+        with self._locked_new_document(path) as file:
             # Another caller can reach the empty file before it is locked. A read
             # then finds it empty. A caller that keeps the lock until this one
             # is BUSY leaves the file behind: removing it without the lock could
@@ -281,11 +291,10 @@ class _Commands(Documents):
             if os.fstat(file.fileno()).st_size or not _still_named(path, file):
                 raise Refused(Code.EXISTS)
             try:
-                _overwrite(file, data)
+                yield file
             except BaseException:
                 _discard(path, file)
                 raise
-        return Written(version=version_of(data))
 
     def _path(self, key: str) -> Path:
         return self._places.path(key)
@@ -509,11 +518,14 @@ def _new_document(path: Path) -> BinaryIO:
         raise
 
 
-def _move_document(source: Path, target: Path) -> None:
+def _move_document(
+    source: Path, target: Path, claim: Callable[[Path], AbstractContextManager[BinaryIO]]
+) -> None:
     """Rename the file at `source` to `target`, which must be free.
 
     It is linked and then unlinked, because a link can't overwrite a file that
-    appears at `target` at the last moment, and a rename can.
+    appears at `target` at the last moment, and a rename can. Where there are no
+    links, `claim` takes the name first, so the rename replaces only that.
     """
     # Windows would accept a rename of a file to its own name.
     if source == target:
@@ -527,9 +539,8 @@ def _move_document(source: Path, target: Path) -> None:
         except OSError as error:
             if error.errno not in _NO_LINK:
                 raise
-            if os.path.lexists(target):
-                raise Refused(Code.EXISTS) from None
-            os.rename(source, target)
+            with claim(target):
+                os.rename(source, target)
             return
         try:
             os.unlink(source)

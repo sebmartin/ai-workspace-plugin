@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from mddb import Refused
 
 BINARY = b"\x00\xff\r\nbytes"
 
@@ -307,3 +308,45 @@ def test_a_failed_create_is_removed_where_open_files_cannot_be(
     with pytest.raises(OSError, match="No space"):
         storage.write("w/new/a.md", "text\n")
     assert tree(root) == {}
+
+
+def test_a_move_without_hard_links_never_overwrites(lock_kind, storage, root, refused, monkeypatch):
+    """Another caller creates the target just before the rename."""
+
+    def no_links(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EPERM, "no hard links here")
+
+    theirs: list[str] = []
+    rename = os.rename
+
+    def create_first(source: Path, target: Path) -> None:
+        try:
+            storage.write("w/b.md", "theirs\n")
+            theirs.append("ok")
+        except Refused as error:
+            theirs.append(error.code)
+        rename(source, target)
+
+    (root / "a.md").write_bytes(b"mine\n")
+    version = storage.read("w/a.md").version
+    monkeypatch.setattr(os, "link", no_links)
+    monkeypatch.setattr(os, "rename", create_first)
+    storage.move("w/a.md", "w/b.md", version)
+    assert theirs == ["EXISTS"]
+    assert tree(root) == {"b.md": b"mine\n"}
+
+
+def test_a_move_without_hard_links_that_fails_leaves_no_target(storage, root, monkeypatch):
+    def no_links(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EPERM, "no hard links here")
+
+    def fail(*args: object) -> None:
+        raise OSError(errno.EIO, "failed")
+
+    (root / "a.md").write_bytes(b"a\n")
+    version = storage.read("w/a.md").version
+    monkeypatch.setattr(os, "link", no_links)
+    monkeypatch.setattr(os, "rename", fail)
+    with pytest.raises(OSError, match="failed"):
+        storage.move("w/a.md", "w/new/b.md", version)
+    assert tree(root) == {"a.md": b"a\n"}
