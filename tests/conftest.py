@@ -85,3 +85,12 @@ def lock_kind(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
 
         monkeypatch.setattr(locks.fcntl, "flock", flock)
     return kind
+
+
+@pytest.fixture
+def storage(root: Path):
+    """Storage with the one workspace `w`, where `linked` may lead outside it."""
+    # Imported here for the same reason as in `refused`.
+    from mddb import LocalFiles
+
+    return LocalFiles({"w": root}, links=("linked",), lock_timeout=5)
