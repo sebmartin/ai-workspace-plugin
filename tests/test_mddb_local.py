@@ -455,3 +455,39 @@ def test_a_create_that_fails_leaves_nothing(call, lock_kind, storage, root, monk
             storage.write("w/new/a.md", "text\n")
     assert list(root.iterdir()) == []
     storage.write("w/new/a.md", "text\n")
+
+
+# Inserts near the top of a document where no file may grow past `limit` bytes.
+FULL_DISK = """
+import resource
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from mddb import LocalFiles
+
+storage = LocalFiles({"w": Path(sys.argv[2])})
+version = storage.read("w/a.md").version
+limit = int(sys.argv[3])
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+try:
+    storage.insert("w/a.md", "y" * 10_000, 1, version=version)
+except OSError as error:
+    print(error.errno)
+"""
+
+
+def test_a_change_that_cannot_be_written_keeps_the_old_text(root):
+    pytest.importorskip("resource")  # not on Windows
+    old = b"".join(b"line %d\n" % number for number in range(2500))
+    (root / "a.md").write_bytes(old)
+    arguments = [str(LIB), str(root), str(len(old) + 4000)]
+    ran = subprocess.run(
+        [sys.executable, "-c", FULL_DISK, *arguments],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert ran.stdout == f"{errno.EFBIG}\n"
+    assert (root / "a.md").read_bytes() == old

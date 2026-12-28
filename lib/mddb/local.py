@@ -4,8 +4,9 @@ A change to an existing document opens it without truncating, locks it, checks
 that its name still points to the locked file and that it has the version the
 change is based on, and writes in place. A file is never replaced by another:
 a lock belongs to the file and not to its name, so callers waiting for the old
-file would be let in beside those locking the new one. The cost is that a crash
-during a write can leave a file cut short.
+file would be let in beside those locking the new one. A write that raises puts
+the old bytes back. The cost is that a crash during a write, or a disk that
+won't take the old bytes either, can leave a file cut short.
 
 Windows can't rename or delete a file that is open. Locks are in memory there,
 so a caller waits for one before it opens the file.
@@ -386,7 +387,13 @@ class _Commands(Documents):
     def _change(self, key: str, version: str, new: Callable[[bytes], bytes]) -> Written:
         with self._current(key, version) as (file, data, _):
             changed = new(data)
-            _overwrite(file, changed)
+            try:
+                _overwrite(file, changed)
+            except BaseException:
+                # The old bytes go where they were, so a full disk has room.
+                with suppress(OSError):
+                    _overwrite(file, data)
+                raise
         return Written(version=version_of(changed))
 
     def _change_text(self, key: str, version: str, new: Callable[[str], str]) -> Written:
@@ -546,11 +553,17 @@ def _refusing_renames() -> Iterator[None]:
 
 
 def _overwrite(file: BinaryIO, data: bytes) -> None:
-    """Make `data` the whole of an open file."""
-    file.seek(0)
-    file.write(data)
-    file.truncate()
-    file.flush()
+    """Make `data` the whole of an open file.
+
+    It is written past the file object, which would keep what it couldn't write
+    and try again when closed, after the lock is gone.
+    """
+    descriptor = file.fileno()
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    left = memoryview(data)
+    while left:
+        left = left[os.write(descriptor, left) :]
+    os.ftruncate(descriptor, len(data))
 
 
 def _discard(path: Path, file: BinaryIO) -> None:
@@ -561,7 +574,7 @@ def _discard(path: Path, file: BinaryIO) -> None:
     # A lock in memory outlasts the file, and Windows can't remove an open one.
     # Any other lock ends when the file is closed.
     if in_memory():
-        with suppress(OSError):  # closing tries to write what is left again
+        with suppress(OSError):
             file.close()
     with suppress(OSError):
         path.unlink()
