@@ -115,8 +115,8 @@ class Documents(ABC):
     long for another caller is `BUSY`.
 
     A document with a zero byte near its start, or that is not valid UTF-8, is
-    binary. One with a carriage return right before a line ending (`\r\r\n`)
-    is treated the same way.
+    binary. Carriage returns right before a `\n` are part of that line's ending,
+    however many there are, so a document holding `\r\r\n` is ordinary text.
 
     `edit`, `insert` and `replace` change text. A binary document is `BINARY`
     to them. The line endings and byte order mark of the document are kept,
