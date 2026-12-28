@@ -7,13 +7,13 @@ YAML. Only the bytes between those two lines are ever replaced.
 
 import codecs
 import sys
+from collections import Counter
 from collections.abc import Mapping
 from io import StringIO
 from typing import Any
 
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap
-from ruamel.yaml.error import YAMLError
+from ruamel.yaml.comments import CommentedMap, merge_attrib
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from mddb.interface import Code, Refused
@@ -36,12 +36,14 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
     """The document with `fields` set, and those given as `None` removed.
 
     The block is written with `newline` endings. A document that has none gets
-    one, and every byte outside it stays as it was.
+    one, and every byte outside it stays as it was. A comment on a line of its
+    own stays in the block whichever fields change.
     """
     found = _find(data)
     if found is not None and found[1] is None:
         raise _refusal("has no closing --- line")
     present = load(data)  # refuses a block that isn't valid YAML
+    given = _quoted(fields)  # raises for text that can't be written, before anything is
     # Dumping a block can change its layout, so don't when nothing is to change.
     if all(value is None and name not in present for name, value in fields.items()):
         return data
@@ -56,12 +58,24 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
         if mapping is None and YAML(typ="safe", pure=True).compose(text) is None:
             mapping, kept = CommentedMap(), text
         if isinstance(mapping, CommentedMap):
-            for name, value in fields.items():
+            # The line each field starts on, taken before any of them goes.
+            starts = _starts(mapping)
+            removed = {name for name, value in given.items() if value is None}
+            parts = getattr(mapping, merge_attrib, [])
+            merged = any(name in part for part in parts for name in removed)
+            for name, value in given.items():
+                _detach_comments(mapping, name, value)
                 if value is None:
                     mapping.pop(name, None)
                 else:
-                    mapping[name] = _quoted(value)
+                    mapping[name] = value
+            # A `<<` merge key still supplies it, so write the fields out in its place.
+            if merged:
+                mapping = CommentedMap(
+                    [(name, mapping[name]) for name in mapping if name not in removed]
+                )
             block = kept + (_dump(yaml, mapping) if mapping else "")
+            block = _keep_comments(text, block, starts)
             return data[:start] + block.replace("\n", newline).encode() + data[end:]
 
     mark = codecs.BOM_UTF8 if data.startswith(codecs.BOM_UTF8) else b""
@@ -102,11 +116,80 @@ def _text(data: bytes, start: int, end: int) -> str:
     return data[start:end].decode("utf-8").replace("\r\n", "\n")
 
 
+def _starts(mapping: CommentedMap) -> dict[Any, int]:
+    """The line each field of a loaded mapping starts on."""
+    return {name: at[0] for name, at in (mapping.lc.data or {}).items()}
+
+
+def _detach_comments(mapping: CommentedMap, name: Any, value: Any) -> None:
+    """Take the comments off a field that is about to change.
+
+    Dumping them around a different value can fail, or write a block that isn't
+    valid YAML. `_keep_comments` puts the lines back. A comment at the end of a
+    line stays where one plain value replaces another.
+    """
+    entry = mapping.ca.items.pop(name, None)
+    if entry is None or value is None or isinstance(value, list | dict):
+        return
+    token = entry[2]
+    if token and token.value.startswith("#") and not isinstance(mapping[name], list | dict):
+        token.value = token.value.split("\n")[0] + "\n"
+        mapping.ca.items[name] = [None, None, token, None]
+
+
+def _comment_lines(text: str) -> list[str | None]:
+    """For each line of a block, its comment if it holds nothing else.
+
+    A line that starts with `#` can also be part of a value. To tell, each one
+    is marked and the block loaded: a mark that comes back is in a value.
+    """
+    lines = text.split("\n")
+    marks = {n: f"#~{n}~" for n, line in enumerate(lines) if line.lstrip().startswith("#")}
+    marked = [line.replace("#", marks[n], 1) if n in marks else line for n, line in enumerate(lines)]
+    values = repr(YAML(typ="safe", pure=True).load("\n".join(marked)))
+    return [
+        line.strip() if n in marks and marks[n] not in values else None
+        for n, line in enumerate(lines)
+    ]
+
+
+def _keep_comments(old: str, new: str, starts: dict[Any, int]) -> str:
+    """`new` with the comment lines of `old` that dumping it lost.
+
+    `ruamel.yaml` ties a comment to what comes before it, so changing that
+    drops the comment. Each one goes back above the first field that followed it
+    and is still there, or at the end.
+    """
+    remaining = Counter(_comment_lines(new))
+    lost: list[tuple[int, str]] = []
+    for number, comment in enumerate(_comment_lines(old)):
+        if comment is None:
+            continue
+        if remaining[comment]:
+            remaining[comment] -= 1
+        else:
+            lost.append((number, comment))
+    if not lost:
+        return new
+
+    lines = new.split("\n")
+    now = _starts(_round_trip().load(new) or CommentedMap())
+    above: dict[int, list[str]] = {}
+    for number, comment in lost:
+        following = (now[n] for n, line in starts.items() if line > number and n in now)
+        # With no indent, so it can't become part of a block of text above it.
+        above.setdefault(next(following, len(lines) - 1), []).append(comment)
+    for index in sorted(above, reverse=True):
+        lines[index:index] = above[index]
+    return "\n".join(lines)
+
+
 def _load(yaml: YAML, text: str) -> Any:
     try:
         return yaml.load(text)
-    # ValueError is what an impossible date raises.
-    except (YAMLError, ValueError) as error:
+    # Not only YAMLError: an impossible date raises ValueError, and some bad
+    # tagged values raise KeyError or IndexError.
+    except Exception as error:
         problem = getattr(error, "problem", None) or error
         raise _refusal(f"is not valid YAML: {problem}") from None
 
@@ -116,7 +199,7 @@ def _refusal(why: str) -> Refused:
 
 
 def _round_trip() -> YAML:
-    """A `YAML` that keeps the order, quoting and comments of what it loads."""
+    """A `YAML` that keeps the order and quoting of what it loads, and most comments."""
     yaml = YAML()  # one for each call: an instance isn't safe across threads
     yaml.preserve_quotes = True
     yaml.width = sys.maxsize  # no line wrapping
@@ -132,9 +215,13 @@ def _dump(yaml: YAML, mapping: CommentedMap) -> str:
 def _quoted(value: Any) -> Any:
     """`value` with its text marked to be quoted, and its mappings in order."""
     if isinstance(value, str):
+        value.encode()  # a lone surrogate would be written as an escape, unnoticed
         return DoubleQuotedScalarString(value)
     if isinstance(value, Mapping):
         # ruamel may sort a plain dict.
+        for name in value:
+            if isinstance(name, str):
+                name.encode()
         return CommentedMap([(name, _quoted(item)) for name, item in value.items()])
     if isinstance(value, list | tuple):
         return [_quoted(item) for item in value]

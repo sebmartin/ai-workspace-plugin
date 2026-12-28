@@ -105,6 +105,8 @@ def test_write_with_fields(storage, root, refused):
         "a: 1\na: 2",
         "created: 2026-02-31",
         "**Status**: done",
+        "a: !!bool foo",
+        "a: !!float ''",
     ],
 )
 def test_an_invalid_block_is_refused(storage, root, refused, block):
@@ -192,3 +194,61 @@ def test_frontmatter_through_a_hold(storage):
         assert held.frontmatter("w/a.md").fields == {"n": 1}
     with pytest.raises(RuntimeError):
         held.frontmatter("w/a.md")
+
+
+@pytest.mark.parametrize(
+    ("block", "fields", "after"),
+    [
+        ("a: 1\n# about b\nb: 2\n", {"a": None}, "# about b\nb: 2\n"),
+        ("tags:\n- x\n# about b\nb: 2\n", {"tags": ["y"]}, 'tags:\n- "y"\n# about b\nb: 2\n'),
+        ("tags:\n- x\n# about b\nb: 2\n", {"tags": None}, "# about b\nb: 2\n"),
+        ("# head\na: 1\n", {"a": None}, "# head\n"),
+        ("a: 1\n# tail\n", {"a": None}, "# tail\n"),
+        ("# head\na: 1\n# about b\nb: 2\n", {"a": None, "b": None}, "# head\n# about b\n"),
+        ("m:\n  k: 1\n  # inside\n  j: 2\nb: 2\n", {"m": None}, "# inside\nb: 2\n"),
+        (
+            "s: |\n  # text\nt:\n- x\n# about b\nb: 2\n",
+            {"t": None},
+            "s: |\n  # text\n# about b\nb: 2\n",
+        ),
+        ("s: |\n  # text\nb: 2\n", {"s": None}, "b: 2\n"),
+        ("a: old  # why\nb: 2\n", {"a": "new"}, 'a: "new" # why\nb: 2\n'),
+        # ruamel.yaml fails to dump these, or writes invalid YAML, if left to itself.
+        ("a: &x 5\n# about b\nb: 2\n", {"a": ["n"]}, 'a:\n- "n"\n# about b\nb: 2\n'),
+        (
+            "a:  # e\n  p: 1\n# about b\nb: 2\n",
+            {"a": None, "z": {"m": 1}},
+            "# about b\nb: 2\nz:\n  m: 1\n",
+        ),
+        ("s: |  # e\n  text\n# about b\nb: 2\n", {"b": None}, "s: |  # e\n  text\n# about b\n"),
+    ],
+)
+def test_comment_lines_stay_when_fields_change(storage, root, block, fields, after):
+    (root / "a.md").write_bytes(f"---\n{block}---\nbody\n".encode())
+    storage.set_frontmatter("w/a.md", fields, storage.read("w/a.md").version)
+    assert (root / "a.md").read_bytes() == f"---\n{after}---\nbody\n".encode()
+
+
+@pytest.mark.parametrize(
+    "block",
+    ["base: &d {x: 1, y: 2}\n<<: *d\n", "base: &d {x: 1, y: 2}\n<<: *d\nx: 3\n"],
+)
+def test_none_removes_a_field_that_a_merge_key_supplies(storage, root, block):
+    (root / "a.md").write_bytes(f"---\n# head\n{block}---\n".encode())
+    storage.set_frontmatter("w/a.md", {"x": None}, storage.read("w/a.md").version)
+    assert storage.frontmatter("w/a.md").fields == {"base": {"x": 1, "y": 2}, "y": 2}
+    assert (root / "a.md").read_bytes().startswith(b"---\n# head\n")
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"z": "\ud800"}, {"z": ["\ud800"]}, {"z": {"k": "\ud800"}}, {"\ud800": 1}],
+)
+def test_text_that_is_not_unicode_touches_nothing(storage, root, fields):
+    with pytest.raises(UnicodeEncodeError):
+        storage.write("w/a.md", "body\n", fields=fields)
+    assert not (root / "a.md").exists()
+    version = storage.write("w/a.md", "body\n").version
+    with pytest.raises(UnicodeEncodeError):
+        storage.set_frontmatter("w/a.md", fields, version)
+    assert (root / "a.md").read_bytes() == b"body\n"
