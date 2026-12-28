@@ -1,15 +1,21 @@
 """Documents as files on this machine.
 
-A change to an existing document opens it without truncating, locks it, checks
-that its name still points to the locked file and that it has the version the
-change is based on, and writes in place. A file is never replaced by another:
-a lock belongs to the file and not to its name, so callers waiting for the old
-file would be let in beside those locking the new one. A write that raises puts
-the old bytes back. The cost is that a crash during a write, or a disk that
-won't take the old bytes either, can leave a file cut short.
+A change to an existing document takes these steps:
 
-Windows can't rename or delete a file that is open. Locks are in memory there,
-so a caller waits for one before it opens the file.
+1. Open the file without truncating it, and lock it.
+2. Check that its name still leads to the locked file, and that the file has the
+   version the change is based on.
+3. Write the new bytes in place.
+
+The file is never replaced by a new one. A lock belongs to a file and not to its
+name, so if the file were replaced, one caller could lock the old file while
+another locked the new one, and both would write.
+
+If a write fails, the old bytes are put back. A crash during a write can still
+leave the file cut short, and so can a disk that refuses the old bytes too.
+
+Windows can't rename or delete an open file. Locks are in memory there, so a
+caller waits for the lock before it opens the file.
 """
 
 import errno
@@ -40,7 +46,8 @@ from mddb.locks import Identity, identity, in_memory, locked, locked_unopened
 from mddb.search import grep_text, matches_glob, matches_type, text_at, walk
 from mddb.text import Style, decode, encode, lines_of, normalise_newlines, version_of
 
-# What `os.link` fails with where there are no hard links, or no more of them.
+# The errors `os.link` gives when the file system has no hard links, or when the
+# file already has as many as it can have.
 _NO_LINK = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK}
 
 
@@ -95,7 +102,8 @@ class _Commands(Documents):
             first = text.find(old) if old else -1
             if first < 0:
                 raise Refused(Code.NO_MATCH)
-            # Looked for from the next character: two places can overlap.
+            # Search again from the next character and not from the end of the first
+            # match, because two matches can overlap.
             if not replace_all and text.find(old, first + 1) >= 0:
                 raise Refused(Code.NOT_UNIQUE)
             return text.replace(old, new)
@@ -123,8 +131,9 @@ class _Commands(Documents):
         return self._change_text(key, version, inserted)
 
     def replace(self, key: str, pattern: str, replacement: str, version: str) -> Replaced:
-        # Matched before the lock is taken: a pattern that hangs would keep
-        # everyone else out. `_change_text` checks the version again.
+        # Do the matching before taking the lock, so that a pattern that hangs
+        # doesn't block other callers. `_change_text` then checks the version again,
+        # in case the document changed in the meantime.
         try:
             document = self.read(key)
         except Refused as refused:
@@ -138,7 +147,7 @@ class _Commands(Documents):
         compiled = _compile(pattern, re.MULTILINE)
         try:
             text, count = compiled.subn(replacement, document.content)
-        except (re.error, IndexError) as error:  # IndexError: an unknown group name
+        except (re.error, IndexError) as error:  # an unknown group name is an IndexError
             raise Refused(Code.BAD_PATTERN, str(error)) from None
         if not count:
             raise Refused(Code.NO_MATCH)
@@ -169,7 +178,7 @@ class _Commands(Documents):
             raise Refused(Code.NOT_FOUND)
         if source in target.parents:
             raise ValueError("a folder can't be moved inside itself")
-        # A rename would replace an empty folder.
+        # Check this first, because a rename silently replaces an empty folder.
         if os.path.lexists(target):
             raise Refused(Code.EXISTS)
         _check_link_can_move(source, target)
@@ -198,7 +207,7 @@ class _Commands(Documents):
         found: list[Found] = []
         for key, relative, file in self._walk(path):
             if matches_glob(relative, pattern):
-                with suppress(OSError):  # gone since the walk
+                with suppress(OSError):  # the file was deleted after the walk found it
                     found.append(Found(key, file.stat().st_mtime))
         return found
 
@@ -256,7 +265,7 @@ class _Commands(Documents):
                 counts[key] = count
             else:
                 keys.append(key)
-            # One entry past the limit is enough to know that there are more.
+            # Stop one entry past the limit, which is enough to set `more`.
             if end is not None and len(keys) + len(lines) + len(counts) > end:
                 break
         more = end is not None and len(keys) + len(lines) + len(counts) > end
@@ -265,8 +274,10 @@ class _Commands(Documents):
         )
 
     def _walk(self, path: str) -> Iterator[tuple[str, str, Path]]:
-        """What `walk` yields, with each key from `path` on as well."""
-        self._path(path)  # a held object refuses calls once its block has ended
+        """Yield each document's key, its key relative to `path`, and its file."""
+        # Called only for its check. It raises if this is the object from a `hold`
+        # block that has already ended.
+        self._path(path)
         base = self._places.normalise(path)
         for key, file in walk(self._places, base):
             relative = key.rsplit("/", 1)[-1] if key == base else key[len(base) + 1 :]
@@ -281,15 +292,16 @@ class _Commands(Documents):
 
     @contextmanager
     def _claimed(self, path: Path) -> Iterator[BinaryIO]:
-        """A new empty document at `path`, locked, or `EXISTS`.
+        """Create an empty document at `path` and keep it locked for the block.
 
-        It is removed again if the block raises.
+        Refused as `EXISTS` if something is already there. The document is removed
+        again if the block raises.
         """
         with self._locked_new_document(path) as file:
-            # Another caller can reach the empty file before it is locked. A read
-            # then finds it empty. A caller that keeps the lock until this one
-            # is BUSY leaves the file behind: removing it without the lock could
-            # lose what that caller writes to it.
+            # Another caller can open the new file before this one has locked it. If
+            # that caller wrote to it or moved it, the document is theirs. If they
+            # keep the lock until this call gives up as BUSY, the empty file stays,
+            # because removing it without the lock could lose what they write.
             if os.fstat(file.fileno()).st_size or not _still_named(path, file):
                 raise Refused(Code.EXISTS)
             try:
@@ -302,15 +314,16 @@ class _Commands(Documents):
         return self._places.path(key)
 
     def _entry(self, key: str) -> Path:
-        """The path of the name `key` gives: a symlink there is not followed."""
-        self._path(key)  # refuses what `_path` refuses
+        """The path `key` names. If that is a symlink, the path of the link itself."""
+        self._path(key)  # called only for its checks
         return self._places.entry(key)
 
     def _folders_for(self, path: Path) -> AbstractContextManager[None]:
-        """`_folders_for`, never making the folder that a link should lead to.
+        """Make the missing folders above `path`, but never the target of a link.
 
-        A link leads nowhere when its drive isn't mounted. What is made there
-        is on the wrong disk, and hidden once the drive is back.
+        If a link's target is missing, its drive is probably not mounted. Creating
+        the target would put the document on the wrong disk, and mounting the drive
+        again would hide it.
         """
         targets = self._places.link_targets()
         if any(at in targets and not at.exists() for at in (path, *path.parents)):
@@ -329,9 +342,10 @@ class _Commands(Documents):
     ) -> Iterator[tuple[BinaryIO, bool]]:
         """Open the document at `path` and lock it.
 
-        Yields the open file and what `_locked` yields. A lock in memory is
-        waited for with the file closed, and is `STALE` if `path` names another
-        file or none by the time it is had.
+        Yields the open file, and True if closing the file would release the lock.
+        When locks are in memory, this waits for the lock with the file closed. It
+        is refused as `STALE` if, once it has the lock, `path` no longer leads to
+        the same file.
         """
         found = _identity_at(path) if in_memory() else None
         if found is None or found in self._held:
@@ -351,8 +365,9 @@ class _Commands(Documents):
     def _locked_new_document(self, path: Path) -> Iterator[BinaryIO]:
         """Create the file at `path`, open it and lock it.
 
-        A lock in memory is waited for with the file closed, so that whoever
-        locks it first can move or delete it, and is `EXISTS` if one did.
+        When locks are in memory, this waits for the lock with the file closed, so
+        that a caller who locked the file first can still move or delete it. If one
+        did, this is refused as `EXISTS`.
         """
         with _new_document(path) as file:
             if not in_memory():
@@ -368,40 +383,45 @@ class _Commands(Documents):
             raise Refused(Code.EXISTS) from None
 
     def _contents(self, path: Path) -> bytes:
-        """The bytes of a document, read while no one is writing it."""
+        """The bytes of a document, read while nobody is writing to it."""
         while True:
             try:
                 with self._locked_document(path, "rb", exclusive=False) as (file, _):
                     data = file.read()
-                    # A move without hard links renames over an empty file it
-                    # made to hold the name. Whoever waited for that one holds
-                    # no document, so look again.
+                    # Without hard links, a move first creates an empty file at the
+                    # new name and then renames the document over it. If this call
+                    # was waiting for that empty file, `path` now leads to the real
+                    # document, so read again.
                     if data or _still_named(path, file):
                         return data
             except Refused as refused:
-                # Moved while we waited. Look again at what is there now.
+                # The file was moved or deleted while this call waited. Try again
+                # with whatever is at `path` now.
                 if refused.code != Code.STALE:
                     raise
 
     @contextmanager
     def _current(self, key: str, version: str) -> Iterator[tuple[BinaryIO, bytes, bool]]:
-        """The document at `version`, locked for a change.
+        """Lock a document for a change, and check that it is still at `version`.
 
-        Yields the open file, its bytes, and what `_locked` yielded.
+        Yields the open file, its bytes, and True if closing the file would release
+        the lock.
         """
         path, entry = self._path(key), self._entry(key)
         yielded = False
         try:
             with self._locked_document(path, "r+b", exclusive=True) as (file, on_file):
                 data = file.read()
-                # The file may have been moved or deleted while we waited for it.
-                # By its own name, so a link that went or changed counts too.
+                # The file may have been moved or deleted while this call waited.
+                # `entry` is the link itself if the key names one, so a link that
+                # was removed is noticed too.
                 if not _still_named(entry, file) or version_of(data) != version:
                     raise Refused(Code.STALE)
                 yielded = True
                 yield file, data, on_file
         except Refused as refused:
-            # What the caller's own block refuses is not about this document.
+            # A refusal raised inside the caller's `with` block is passed on as it
+            # is. Only a failure to open this document becomes STALE.
             if yielded or refused.code != Code.NOT_FOUND:
                 raise
             raise Refused(Code.STALE) from None
@@ -412,7 +432,8 @@ class _Commands(Documents):
             try:
                 _overwrite(file, changed)
             except BaseException:
-                # The old bytes go where they were, so a full disk has room.
+                # Put the old bytes back. They need no new space, so this normally
+                # works even when the disk is full.
                 with suppress(OSError):
                     _overwrite(file, data)
                 raise
@@ -432,14 +453,14 @@ class _Commands(Documents):
 
 
 class _Held(_Commands):
-    """What `hold` gives its block."""
+    """The object that a `hold` block gets."""
 
     def __init__(self, places: Workspaces, timeout: float, held: frozenset[Identity]):
         super().__init__(places, timeout, held)
         self._ended = False
 
     def close(self) -> None:
-        """Refuse calls from now on: the locks are about to be released."""
+        """Make every later call raise, because the locks are about to be released."""
         self._ended = True
 
     def _path(self, key: str) -> Path:
@@ -468,17 +489,18 @@ class LocalFiles(_Commands, Storage):
     def hold(self, *keys: str) -> Iterator[Documents]:
         identities: set[Identity] = set()
         with ExitStack() as stack:
-            # One order for every caller, so that two can't each hold what the
-            # other is waiting for. By file and not by path: one file can have
-            # two paths, as where letter case is ignored.
+            # Every caller locks in the same order, so two callers can't each hold a
+            # file that the other is waiting for. The order is by file identity and
+            # not by path, because one file can have two paths, for example on a disk
+            # that ignores letter case.
             paths = [(self._path(key), self._entry(key)) for key in keys]
             for path, entry in sorted(paths, key=lambda pair: _identity_at(pair[0]) or (0, 0)):
                 if _identity_at(path) in identities:
-                    continue  # locked already, under another name
+                    continue  # another key led to the same file, which is now locked
                 document = self._locked_document(path, "r+b", exclusive=True)
                 file, on_file = stack.enter_context(document)
                 identities.add(identity(file))
-                # The file may have been moved or deleted while we waited for it.
+                # The file may have been moved or deleted while this call waited.
                 if not _still_named(entry, file):
                     raise Refused(Code.STALE)
                 if not on_file:
@@ -491,19 +513,20 @@ class LocalFiles(_Commands, Storage):
 
 
 def _compile(pattern: str, flags: int) -> re.Pattern[str]:
-    """The compiled `pattern`, or `BAD_PATTERN`."""
+    """Compile `pattern`. Refused as `BAD_PATTERN` if `re` rejects it."""
     try:
         return re.compile(pattern, flags)
-    # ValueError is what inline flags that exclude each other raise.
+    # `re` raises ValueError for inline flags that contradict each other.
     except (re.error, OverflowError, RecursionError, ValueError) as error:
         raise Refused(Code.BAD_PATTERN, str(error)) from None
 
 
 def _open_document(path: Path, mode: Literal["rb", "r+b"]) -> BinaryIO:
-    """Open the file at `path`, or `NOT_FOUND` if no regular file is there."""
-    # Checked first: opening a FIFO would wait for someone to write to it.
+    """Open the file at `path`. Refused as `NOT_FOUND` if it isn't a regular file."""
+    # Check before opening, because opening a named pipe would wait forever for
+    # someone to write to it.
     if os.path.isfile(path):
-        # It can go between the check and the open.
+        # The file can still be deleted between the check and the open.
         with suppress(FileNotFoundError):
             return open(path, mode)
     raise Refused(Code.NOT_FOUND)
@@ -519,20 +542,20 @@ def _identity_at(path: Path) -> Identity | None:
 
 
 def _new_document(path: Path) -> BinaryIO:
-    """Create the file at `path` and open it, or `EXISTS` if anything is there."""
+    """Create the file at `path` and open it. Refused as `EXISTS` if one is there."""
     try:
         return open(path, "x+b")
     except FileExistsError:
         raise Refused(Code.EXISTS) from None
     except PermissionError:
-        # What Windows raises when a folder is there.
+        # Windows raises this, and not FileExistsError, when a folder is there.
         if os.path.isdir(path):
             raise Refused(Code.EXISTS) from None
         raise
 
 
 def _check_link_can_move(source: Path, target: Path) -> None:
-    """Refuse a move that would leave a relative link leading elsewhere."""
+    """Raise if moving a relative link would make it lead somewhere else."""
     if not os.path.islink(source):
         return
     if os.path.realpath(target.parent / os.readlink(source)) != os.path.realpath(source):
@@ -544,16 +567,19 @@ def _move_document(
 ) -> None:
     """Rename the file at `source` to `target`, which must be free.
 
-    It is linked and then unlinked, because a link can't overwrite a file that
-    appears at `target` at the last moment, and a rename can. Where there are no
-    links, `claim` takes the name first, so the rename replaces only that.
+    The file is given its new name as a hard link, and then the old name is
+    removed. Another caller could create a file at `target` at the last moment. A
+    rename would overwrite that file, and creating a hard link fails instead.
+
+    Without hard links, `claim` first creates an empty file at `target`. The rename
+    then replaces only that empty file.
     """
-    # Windows would accept a rename of a file to its own name.
+    # Windows would allow renaming a file to its own name, so check for it here.
     if source == target:
         raise Refused(Code.EXISTS)
     with _refusing_renames():
         if os.name == "nt":
-            os.rename(source, target)  # never overwrites there
+            os.rename(source, target)  # on Windows, a rename never overwrites
             return
         try:
             os.link(source, target, follow_symlinks=not os.path.islink(source))
@@ -566,16 +592,17 @@ def _move_document(
         try:
             os.unlink(source)
         except OSError:
-            # A network file system can report a failure of what it did. With
-            # the old name gone, the new one is the only one left.
+            # A network file system can report an error for a removal that worked.
+            # If the old name is gone, the move succeeded. If it is still there,
+            # undo the link, so that the document doesn't keep two names.
             if os.path.lexists(source):
-                os.unlink(target)  # one document must not be left under two names
+                os.unlink(target)
                 raise
 
 
 @contextmanager
 def _refusing_renames() -> Iterator[None]:
-    """Refuse what the block can't rename or link to where it was asked to."""
+    """Turn the errors of a failed rename or link into `EXISTS` or `CROSS_DEVICE`."""
     try:
         yield
     except OSError as error:
@@ -587,10 +614,11 @@ def _refusing_renames() -> Iterator[None]:
 
 
 def _overwrite(file: BinaryIO, data: bytes) -> None:
-    """Make `data` the whole of an open file.
+    """Replace the whole content of an open file with `data`.
 
-    It is written past the file object, which would keep what it couldn't write
-    and try again when closed, after the lock is gone.
+    This writes to the file descriptor and not through the file object. A file
+    object buffers what it couldn't write and tries again when it is closed, and
+    by then the lock is released.
     """
     descriptor = file.fileno()
     os.lseek(descriptor, 0, os.SEEK_SET)
@@ -601,17 +629,18 @@ def _overwrite(file: BinaryIO, data: bytes) -> None:
 
 
 def _discard(path: Path, file: BinaryIO) -> None:
-    """Remove a new document that could not be written, while it is locked.
+    """Remove a new document that could not be written, while it is still locked.
 
-    It is left if `path` no longer names it: a rename over it can take effect and
-    still report a failure, and what is there then may be the only copy. Errors
-    are left alone, for the one that stopped the write to be raised.
+    Nothing is removed if `path` no longer leads to that document. A rename over it
+    can work and still report an error, and `path` may then hold the only copy of
+    someone's document. Errors here are ignored, so that the caller sees the error
+    that stopped the write.
     """
     ours = False
-    with suppress(OSError):  # if it can't be told, leave what is there
+    with suppress(OSError):  # if the check fails, remove nothing
         ours = _still_named(path, file)
-    # A lock in memory outlasts the file, and Windows can't remove an open one.
-    # Any other lock ends when the file is closed.
+    # Windows can't remove an open file, so close it first when the lock is in
+    # memory. A `flock` lock would be released by closing, so keep that file open.
     if in_memory():
         with suppress(OSError):
             file.close()
@@ -621,7 +650,7 @@ def _discard(path: Path, file: BinaryIO) -> None:
 
 
 def _still_named(path: Path, file: BinaryIO) -> bool:
-    """Whether `path` still names the file that is open."""
+    """Whether `path` still leads to the open file."""
     try:
         status = os.stat(path)
     except (FileNotFoundError, NotADirectoryError):
@@ -646,12 +675,12 @@ def _folders_for(path: Path) -> Iterator[None]:
                 folder.mkdir()
                 made.append(folder)
             except FileExistsError:
-                # Another caller made it first, unless it made a document.
+                # Another caller has just created it. That is fine if it's a folder.
                 if not folder.is_dir():
                     raise Refused(Code.EXISTS, "a document is where a folder is needed") from None
         yield
     except BaseException:
         for folder in reversed(made):
-            with suppress(OSError):  # no longer empty
+            with suppress(OSError):  # keep a folder that someone else now uses
                 folder.rmdir()
         raise

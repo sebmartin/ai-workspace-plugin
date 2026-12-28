@@ -15,7 +15,7 @@ from mddb.interface import Code, GrepLine, Refused
 from mddb.keys import Workspaces
 from mddb.text import SNIFF, decode, has_early_zero, lines_of
 
-# The types whose files have other extensions than the type's name, or more.
+# File types whose extension differs from the type's name, or that have several.
 _TYPES = {
     "c": ("c", "h"),
     "cpp": ("cpp", "cc", "cxx", "hpp", "hh", "hxx"),
@@ -31,16 +31,16 @@ _TYPES = {
     "ts": ("ts", "tsx", "mts", "cts"),
     "yaml": ("yaml", "yml"),
 }
-# A `{a,b}` group with no group inside it.
+# Matches a `{a,b}` group that has no other group inside it.
 _BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
 
 
 def walk(places: Workspaces, key: str) -> Iterator[tuple[str, Path]]:
     """The documents at and under `key`, in name order, as keys and paths.
 
-    Below `key`, names starting with a dot, `node_modules`, links other than
-    the `links` folders, and whatever can't be read are left out. A `key`
-    with neither a document nor a folder is `NOT_FOUND`.
+    Below `key`, this skips names that start with a dot, `node_modules`, anything
+    that can't be read, and every symlink except the `links` folders. If there is
+    no document or folder at `key`, the call is refused as `NOT_FOUND`.
     """
     key = places.normalise(key)
     path = places.path(key)
@@ -64,7 +64,7 @@ def _walk_folder(places: Workspaces, key: str, folder: Path) -> Iterator[tuple[s
         child = f"{key}/{entry.name}"
         if (entry.is_symlink() or entry.is_junction()) and not places.is_link(child):
             continue
-        try:  # these follow a link, which may loop or lead somewhere closed
+        try:  # raises if a link loops or leads to a folder that can't be read
             is_folder, is_file = entry.is_dir(), entry.is_file()
         except OSError:
             continue
@@ -109,10 +109,11 @@ def matches_type(name: str, type: str) -> bool:
 
 
 def text_at(path: Path) -> str | None:
-    """The text of the document at `path`, or None to leave it out of a search.
+    """The text of the document at `path`, or None if a search should skip it.
 
-    That is a binary document, or one that can't be read or has gone. A binary
-    one with an early zero byte is not read whole: it may be very large.
+    A search skips binary documents and any that can't be read or no longer
+    exist. A document with a zero byte near its start is not read any further,
+    because binary files can be very large.
     """
     try:
         with open(path, "rb") as file:
@@ -139,7 +140,7 @@ def grep_text(
     """The number of matching lines in a document, and its `content` entries."""
     lines = [line.removesuffix("\n") for line in lines_of(text)]
     matching: set[int] = set()  # indexes into `lines`
-    parts: list[GrepLine] = []  # what `only_matching` asks for
+    parts: list[GrepLine] = []  # the matched text, used with `only_matching`
     for first, last, match in _matches(text, lines, regex, multiline):
         matching.update(range(first, last + 1))
         if only_matching and match:
@@ -156,9 +157,10 @@ def grep_text(
 def _matches(
     text: str, lines: list[str], regex: re.Pattern[str], multiline: bool
 ) -> Iterator[tuple[int, int, str]]:
-    """Each match: the indexes of its first and last line, and what it matched.
+    """Yield the first line, last line and matched text of each match.
 
-    Without `multiline` the pattern is run on each line by itself.
+    Lines are given as indexes into `lines`. Without `multiline`, the pattern is
+    run on each line separately.
     """
     if not multiline:
         for index, line in enumerate(lines):
@@ -167,7 +169,7 @@ def _matches(
         return
     starts = list(accumulate((len(line) + 1 for line in lines), initial=0))[: len(lines)]
     for match in regex.finditer(text):
-        # An empty match after the last line break is on no line.
+        # Skip an empty match after the last line break, where there is no line.
         if match.start() == len(text) and (not text or text.endswith("\n")):
             continue
         first = bisect_right(starts, match.start()) - 1

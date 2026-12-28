@@ -1,8 +1,9 @@
 """The block of fields at the top of a document, read and rewritten.
 
 The block is the YAML mapping between a first line of `---` and the next line
-of `---`. It is found by looking at the lines, and `ruamel.yaml` does all the
-YAML. Only the bytes between those two lines are ever replaced.
+of `---`. This module finds those two lines itself and leaves all reading and
+writing of YAML to `ruamel.yaml`. It only ever replaces the bytes between the
+two lines.
 """
 
 import codecs
@@ -23,8 +24,9 @@ from mddb.text import normalise_newlines
 def load(data: bytes) -> dict[str, Any]:
     """The fields of a document, as plain Python values.
 
-    Empty if there is no block, or it has no closing line or isn't a
-    mapping. A block that isn't valid YAML is `FRONTMATTER_UNPARSEABLE`.
+    The result is empty if there is no block, if the block has no closing line,
+    or if it isn't a mapping. A block that isn't valid YAML is refused as
+    `FRONTMATTER_UNPARSEABLE`.
     """
     found = _find(data)
     if found is None or found[1] is None:
@@ -34,19 +36,23 @@ def load(data: bytes) -> dict[str, Any]:
 
 
 def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
-    """The document with `fields` set, and those given as `None` removed.
+    """Return the document with `fields` set. A field given as `None` is removed.
 
-    The block is written with `newline` endings. A document that has none gets
-    one, and every byte outside it stays as it was. Comments go where
-    `ruamel.yaml` puts them, so some may be moved or lost. A block that can't be
-    rewritten without changing another field is `FRONTMATTER_UNPARSEABLE`.
+    The block is written with `newline` line endings. A document without a block
+    gets one. Every byte outside the block stays the same. `ruamel.yaml` decides
+    where comments go, so some may be moved or lost. If the block can't be
+    rewritten without changing another field, the call is refused as
+    `FRONTMATTER_UNPARSEABLE`.
     """
     found = _find(data)
     if found is not None and found[1] is None:
         raise _refusal("has no closing --- line")
-    present = load(data)  # refuses a block that isn't valid YAML
-    given = _quoted(fields)  # raises for text that can't be written, before anything is
-    # Dumping a block can change its layout, so don't when nothing is to change.
+    # Both of these raise on bad input, before any part of the block is changed:
+    # `load` for invalid YAML, and `_quoted` for text that UTF-8 can't encode.
+    present = load(data)
+    given = _quoted(fields)
+    # Rewriting the block can shift the layout of other fields. If no field would
+    # change, return the document as it was.
     if all(value is None and name not in present for name, value in fields.items()):
         return data
 
@@ -55,12 +61,13 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
         text = _text(data, start, end)
         yaml = _round_trip()
         mapping = _load(yaml, text)
-        # Nothing but comments, if anything.
+        # The block is empty or holds only comments, so start from no fields.
         if mapping is None and YAML(typ="safe", pure=True).compose(text) is None:
             mapping = CommentedMap()
         if isinstance(mapping, CommentedMap):
             removed = {name for name, value in given.items() if value is None}
-            # Older releases of ruamel.yaml give each part with its position.
+            # `parts` are the mappings that a `<<` merge key pulls in. Older
+            # releases of ruamel.yaml store each one as (position, mapping).
             parts = [
                 part[1] if isinstance(part, tuple) else part
                 for part in getattr(mapping, merge_attrib, [])
@@ -71,7 +78,8 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
                     mapping.pop(name, None)
                 else:
                     mapping[name] = value
-            # A `<<` merge key still supplies it, so write the fields out in its place.
+            # The merge key would still supply a removed field. Replace the merge
+            # key with the fields themselves, leaving out the removed ones.
             if merged:
                 flat = CommentedMap(
                     [(name, mapping[name]) for name in mapping if name not in removed]
@@ -89,17 +97,17 @@ def update(data: bytes, fields: Mapping[str, Any], newline: str) -> bytes:
 def render(fields: Mapping[str, Any]) -> str:
     r"""A block for a new document, with `\n` endings.
 
-    Empty when no field has a value.
+    The result is empty when no field has a value.
     """
     mapping = _quoted({name: value for name, value in fields.items() if value is not None})
     return f"---\n{_dump(_round_trip(), mapping)}---\n" if mapping else ""
 
 
 def _find(data: bytes) -> tuple[int, int | None] | None:
-    """Where the text between the `---` lines starts and ends in `data`.
+    """Find where the text between the `---` lines starts and ends in `data`.
 
-    None if the first line isn't `---`. The end is None if no line closes the
-    block.
+    Returns None if the first line isn't `---`. The end is None if the block has
+    no closing line.
     """
     offset = len(codecs.BOM_UTF8) if data.startswith(codecs.BOM_UTF8) else 0
     start = None
@@ -120,30 +128,32 @@ def _text(data: bytes, start: int, end: int) -> str:
 
 
 def _checked(yaml: YAML, mapping: CommentedMap, present: dict[str, Any], given: Set[str]) -> str:
-    """`mapping` dumped as a block, if no field outside `given` changed.
+    """Write `mapping` as a block, and check that only the `given` fields changed.
 
-    `ruamel.yaml` can fail to dump some blocks, or dump them with other values
-    or as invalid YAML.
+    `ruamel.yaml` fails to write some unusual blocks, writes them as invalid
+    YAML, or changes a value on the way. The call is refused in those cases.
     """
     try:
         block = _dump(yaml, mapping) if mapping else ""
         value = YAML(typ="safe", pure=True).load(block)
-    except Exception:  # as in `_load`
+    except Exception:  # ruamel.yaml raises many types, as `_load` explains
         pass
     else:
         after = value if isinstance(value, dict) else {}
         others = [{n: v for n, v in f.items() if n not in given} for f in (present, after)]
-        # Without a final newline, the closing `---` would join the last line.
+        # The block must end with a newline. Without one, the closing `---` would
+        # end up on the same line as the last field.
         if (not block or block.endswith("\n")) and _same(*others):
             return block
     raise _refusal("can't be rewritten without changing other fields")
 
 
 def _same(first: Any, second: Any) -> bool:
-    """Whether two loaded values are alike.
+    """Whether two loaded values are equal.
 
-    Each pair of lists or mappings is compared once, since aliases repeat them
-    and can make them hold themselves, which `==` can't cope with.
+    `==` isn't enough here. YAML aliases can make a list or mapping appear many
+    times, or contain itself, and `==` would then take very long or never finish.
+    This compares each pair of lists or mappings only once.
     """
     seen: set[tuple[int, int]] = set()
     waiting = [(first, second)]
@@ -163,7 +173,7 @@ def _same(first: Any, second: Any) -> bool:
                 waiting.extend((item, other[name]) for name, item in one.items())
             else:
                 waiting.extend(zip(one, other, strict=True))
-        elif one != other and (one == one or other == other):  # NaN isn't itself
+        elif one != other and (one == one or other == other):  # NaN != NaN
             return False
     return True
 
@@ -171,8 +181,8 @@ def _same(first: Any, second: Any) -> bool:
 def _load(yaml: YAML, text: str) -> Any:
     try:
         return yaml.load(text)
-    # Not only YAMLError: an impossible date raises ValueError, and some bad
-    # tagged values raise KeyError or IndexError.
+    # ruamel.yaml doesn't only raise YAMLError. An impossible date raises
+    # ValueError, and some badly tagged values raise KeyError or IndexError.
     except Exception as error:
         problem = getattr(error, "problem", None) or error
         raise _refusal(f"is not valid YAML: {problem}") from None
@@ -183,8 +193,8 @@ def _refusal(why: str) -> Refused:
 
 
 def _round_trip() -> YAML:
-    """A `YAML` that keeps the order and quoting of what it loads, and most comments."""
-    yaml = YAML()  # one for each call: an instance isn't safe across threads
+    """A `YAML` that keeps the order, the quoting and most comments of what it loads."""
+    yaml = YAML()  # not shared between calls, because an instance isn't thread-safe
     yaml.preserve_quotes = True
     yaml.width = sys.maxsize  # no line wrapping
     return yaml
@@ -197,12 +207,16 @@ def _dump(yaml: YAML, mapping: CommentedMap) -> str:
 
 
 def _quoted(value: Any) -> Any:
-    """`value` with its text marked to be quoted, and its mappings in order."""
+    """Copy `value` so that its text is written in quotes and its mappings keep their order.
+
+    `encode` is called only for its error. Without it, `ruamel.yaml` would write
+    text that UTF-8 can't encode as an escape sequence, and nobody would notice.
+    """
     if isinstance(value, str):
-        value.encode()  # a lone surrogate would be written as an escape, unnoticed
+        value.encode()
         return DoubleQuotedScalarString(value)
     if isinstance(value, Mapping):
-        # ruamel may sort a plain dict.
+        # A plain dict isn't used, because ruamel.yaml may sort its fields.
         for name in value:
             if isinstance(name, str):
                 name.encode()
@@ -211,5 +225,6 @@ def _quoted(value: Any) -> Any:
         return [_quoted(item) for item in value]
     if isinstance(value, set):
         return {copy.copy(item) for item in value}
-    # ruamel writes one object found twice, such as a date, as an anchor and an alias.
+    # If one object, such as a date, is used for two fields, ruamel.yaml writes the
+    # second as an alias of the first. Copying it makes both be written in full.
     return copy.copy(value)

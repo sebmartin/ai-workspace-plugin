@@ -48,8 +48,8 @@ class Document:
 class Written:
     """The reply to a change.
 
-    `merged` says the change was combined with another one. It is there for
-    storage that merges, and is False where nothing does.
+    `merged` is True if the change was combined with someone else's. Storage that
+    never merges always gives False.
     """
 
     version: str
@@ -91,12 +91,15 @@ class GrepLine:
 
 @dataclass(frozen=True)
 class GrepResult:
-    """What `grep` found. The output mode fills one of the first three."""
+    """What `grep` found.
+
+    `output_mode` decides which one of `keys`, `lines` and `counts` is filled.
+    """
 
     keys: list[str]
     lines: list[GrepLine]
     counts: dict[str, int]  # matching lines in each document
-    more: bool  # the limit left results out
+    more: bool  # whether there were more results than the limit allowed
 
 
 class Documents(ABC):
@@ -114,13 +117,14 @@ class Documents(ABC):
     A refused call raises `Refused` and changes nothing. A call that waits too
     long for another caller is `BUSY`.
 
-    A document with a zero byte near its start, or that is not valid UTF-8, is
-    binary. Carriage returns right before a `\n` are part of that line's ending,
-    however many there are, so a document holding `\r\r\n` is ordinary text.
+    A document is binary if it has a zero byte near its start or isn't valid
+    UTF-8. Any number of carriage returns right before a `\n` are part of that
+    line's ending, so a document with `\r\r\n` in it is ordinary text.
 
-    `edit`, `insert` and `replace` change text. A binary document is `BINARY`
-    to them. The line endings and byte order mark of the document are kept,
-    and either ending in the text a caller sends, a `pattern` aside, stands for a line ending.
+    `edit`, `insert` and `replace` change text, and refuse a binary document as
+    `BINARY`. They keep the document's line endings and byte order mark. Text sent
+    by a caller can use `\n` or `\r\n` for a line ending. The exception is the
+    `pattern` of `replace`, which is used exactly as given.
     """
 
     @abstractmethod
@@ -132,9 +136,9 @@ class Documents(ABC):
         `ValueError`. A line ends at `\n` only, and the content has `\n`
         endings whatever the stored ones are, without a byte order mark.
 
-        The version and `total_lines` are those of the whole document, however
-        little of it is asked for. A binary document gives its size and version,
-        with no content.
+        The version and `total_lines` always describe the whole document, even when
+        only part of it is read. For a binary document, the size and version are
+        given without content.
 
         A read never sees part of a change. A key with no document at it, a
         folder included, is `NOT_FOUND`.
@@ -150,41 +154,42 @@ class Documents(ABC):
     ) -> Written:
         r"""Replace a document, or create one when no version is given.
 
-        A create is `EXISTS` if anything is already there, and never
-        overwrites, even when two callers create at once. It makes the folders
-        it needs.
+        Creating is refused as `EXISTS` if anything is already there. It never
+        overwrites, even when two callers create the same document at once. Missing
+        folders are created.
 
-        A replacement is `STALE` if the document is no longer at `version`,
-        which includes having been moved or deleted. The refusal carries no
-        content, version or message.
+        Replacing is refused as `STALE` if the document is no longer at `version`,
+        or was moved or deleted. The refusal carries no content, version or message.
 
-        Bytes are stored as given. Text is stored as UTF-8, in the line endings
-        and byte order mark of the document it replaces, or with `\n` endings
-        when it is new or replaces a binary document. Text that cannot be
-        encoded raises `UnicodeEncodeError` before anything is touched.
+        Bytes are stored exactly as given. Text is stored as UTF-8. When it replaces
+        a text document, it takes over that document's byte order mark and line
+        endings, which are those of its first line. Otherwise it is stored with
+        `\n` endings. Text that can't be encoded raises `UnicodeEncodeError` before
+        anything is changed.
 
-        `fields` are put above the text as its frontmatter block, leaving out
-        those that are `None`. With bytes they raise `ValueError`.
+        `fields` become the frontmatter block above the text. Fields that are `None`
+        are left out. Passing `fields` together with bytes raises `ValueError`.
         """
 
     @abstractmethod
     def edit(
         self, key: str, old: str, new: str, version: str, replace_all: bool = False
     ) -> Written:
-        """Put `new` in place of the text `old`.
+        """Replace the text `old` with `new`.
 
-        `old` is plain text and can span lines. It is `NO_MATCH` if it is empty
-        or isn't there, and `NOT_UNIQUE` if it is there more than once, unless
-        `replace_all` asks for every occurrence.
+        `old` is plain text and can span several lines. The call is refused as
+        `NO_MATCH` if `old` is empty or isn't in the document, and as `NOT_UNIQUE`
+        if it is there more than once. With `replace_all`, every occurrence is
+        replaced.
         """
 
     @abstractmethod
     def insert(self, key: str, content: str, at: int | None = None, *, version: str) -> Written:
-        """Add `content` as lines of its own after the first `at` lines.
+        """Insert `content` as separate lines after line `at`.
 
-        0 is the start and None the end. Anything below 0 or past the last line
-        is `OUT_OF_RANGE`. A line ending is added where one is needed to keep
-        `content` apart from the lines around it.
+        An `at` of 0 inserts at the start, and None inserts at the end. An `at`
+        below 0 or past the last line is refused as `OUT_OF_RANGE`. Line endings are
+        added where needed, so that `content` doesn't join the lines around it.
         """
 
     @abstractmethod
@@ -195,85 +200,91 @@ class Documents(ABC):
         line, and `replacement` may refer to its groups, as in `\1`. Don't use
         lookaround or backreferences in the pattern.
 
-        No match is `NO_MATCH`. A pattern or replacement that `re` rejects is
-        `BAD_PATTERN`. The matching is done before the document is locked, so
-        a slow pattern keeps no one else waiting.
+        The call is refused as `NO_MATCH` if nothing matches, and as `BAD_PATTERN`
+        if `re` rejects the pattern or the replacement. The matching is done before
+        the document is locked, so a slow pattern doesn't keep other callers waiting.
         """
 
     @abstractmethod
     def move(self, key: str, to: str, version: str) -> Written:
         """Give a document another key. Its bytes and version stay the same.
 
-        `STALE` as for `write`. It is `EXISTS` if anything is at `to`, the
-        document itself included, and never overwrites. It makes the folders it
-        needs. A `to` on another disk is `CROSS_DEVICE`.
+        A move never overwrites. It is refused as `EXISTS` if anything is at `to`,
+        even the document itself, as `CROSS_DEVICE` if `to` is on another disk, and
+        as `STALE` in the same cases as `write`. Missing folders are created.
 
-        A `key` that is a symlink has the link moved, and what it leads to stays.
-        A relative link that would lead elsewhere from `to` raises `ValueError`.
+        If `key` is a symlink, the link is moved and its target stays where it is.
+        Moving a relative link to a place where it would lead somewhere else raises
+        `ValueError`.
         """
 
     @abstractmethod
     def delete(self, key: str, version: str) -> None:
-        """Remove a document. `STALE` as for `write`.
+        """Delete a document. Refused as `STALE` in the same cases as `write`.
 
-        A `key` that is a symlink has the link removed, and what it leads to stays.
+        If `key` is a symlink, the link is deleted and its target stays.
         """
 
     @abstractmethod
     def move_prefix(self, prefix: str, to: str) -> None:
         """Move a folder, with everything in it.
 
-        A `prefix` that isn't a folder is `NOT_FOUND`, and a workspace folder
-        or one of its `links` folders is `OUTSIDE`. A `to` inside `prefix`
-        raises `ValueError`. It is `EXISTS` if anything is at `to`, and
-        `CROSS_DEVICE` if `to` is on another disk. It makes the folders it
-        needs. A symlink is treated as `move` treats one.
+        The call is refused as:
 
-        No versions are checked and nothing is locked. Callers who need to keep
-        each other out agree on a document in the folder that stands for it,
-        and `hold` that document around the call.
+        - `NOT_FOUND` if `prefix` isn't a folder;
+        - `OUTSIDE` if `prefix` is a workspace folder or one of its `links` folders;
+        - `EXISTS` if anything is at `to`;
+        - `CROSS_DEVICE` if `to` is on another disk.
 
-        Windows can't rename a folder while a file in it is open, so there a
-        call made while a document in it is read or written can raise
-        `PermissionError`.
+        A `to` inside `prefix` raises `ValueError`. Missing folders are created. A
+        symlink is handled as in `move`.
+
+        No versions are checked and nothing is locked. Callers who need to keep each
+        other out should agree on one document in the folder, and `hold` it during
+        the move.
+
+        Windows can't rename a folder while a file in it is open. The call can raise
+        `PermissionError` there if a document in the folder is being read or written.
         """
 
     @abstractmethod
     def frontmatter(self, key: str, field: str | None = None) -> Frontmatter:
-        """The fields of a document, or the one named, if it is there.
+        """All the frontmatter fields of a document, or only `field` if it is given.
 
-        The frontmatter block is the YAML mapping between a first line of `---`
-        and the next line of `---`. A document without one has no fields. A
-        block that isn't valid YAML is `FRONTMATTER_UNPARSEABLE`, and a binary
-        document is `BINARY`.
+        The frontmatter block is the YAML mapping between a first line of `---` and
+        the next line of `---`. The result has no fields if the document has no
+        block, or if `field` isn't in it. The call is refused as
+        `FRONTMATTER_UNPARSEABLE` if the block isn't valid YAML, and as `BINARY` for
+        a binary document.
         """
 
     @abstractmethod
     def set_frontmatter(self, key: str, fields: Mapping[str, Any], version: str) -> Written:
-        """Set fields of a document, and remove those given as `None`.
+        """Set frontmatter fields of a document. A field given as `None` is removed.
 
-        A document with no frontmatter block gets one. Only the block is
-        rewritten: the rest of the document stays the same, byte for byte, and
-        fields not given keep their value, order and quoting. A comment in the
-        block, such as one beside a changed field, may be moved or lost.
+        A document without a frontmatter block gets one. Only the block is
+        rewritten, and the rest of the document stays the same, byte for byte. The
+        other fields keep their value, order and quoting. Comments in the block may
+        be moved or lost.
 
-        `STALE` as for `write`, and `BINARY` for a binary document. It is
-        `FRONTMATTER_UNPARSEABLE` for a block that isn't valid YAML, has no
-        closing line, or can't be rewritten without changing another field.
-        `edit` can repair such a block.
+        The call is refused as `STALE` in the same cases as `write`, and as `BINARY`
+        for a binary document. It is refused as `FRONTMATTER_UNPARSEABLE` if the
+        block isn't valid YAML, has no closing line, or can't be rewritten without
+        changing another field. Such a block can be repaired with `edit`.
         """
 
     @abstractmethod
     def glob(self, pattern: str, path: str) -> list[Found]:
         """The documents under `path` whose names match `pattern`, in name order.
 
-        `pattern` is matched against each key from `path` on: `*`, `?` and
-        `[...]` match within one part, `**` stands for any number of parts and
-        `{a,b}` for either. A `path` that is a document is matched by its name.
+        `pattern` is matched against the part of each key that comes after `path`.
+        `*`, `?` and `[...]` match within one part of the key, `**` matches any
+        number of parts, and `{a,b}` matches `a` or `b`. If `path` is a document,
+        `pattern` is matched against its name.
 
-        Names starting with a dot and `node_modules` are skipped below `path`.
-        Symlinks are not followed, apart from the `links` folders. A `path`
-        with neither a document nor a folder is `NOT_FOUND`. Nothing is locked.
+        Below `path`, names that start with a dot and `node_modules` are skipped.
+        Symlinks are not followed, except the `links` folders. The call is refused as
+        `NOT_FOUND` if there is no document or folder at `path`. Nothing is locked.
         """
 
     @abstractmethod
@@ -300,20 +311,25 @@ class Documents(ABC):
         With `multiline` it is run on the whole text, where `.` matches a line
         break too and `^` and `$` match at every line.
 
-        `glob` keeps the documents whose name matches it, or whose key from
-        `path` on does when it has a `/`. `type` keeps those of a file type,
-        such as `py` or `yaml`.
+        `glob` limits the search to documents whose name matches it. If it contains
+        a `/`, it is matched against the part of the key after `path` instead.
+        `type` limits the search to a file type, such as `py` or `yaml`.
 
-        `files_with_matches` gives keys, `count` the number of matching lines
-        in each document, and `content` the lines, with `before` and `after`
-        lines of context. `only_matching` gives each match in place of its
-        line, without context, and leaves out empty ones. `offset` entries are
-        skipped and at most `limit` given. A negative number or an unknown
-        `output_mode` raises `ValueError`.
+        `output_mode` decides what is returned:
 
-        Documents are skipped as for `glob`, and so are binary ones and any
-        that can't be read. A `pattern` that `re` rejects is `BAD_PATTERN`.
-        Nothing is locked.
+        - `files_with_matches` gives the keys of the documents with a match;
+        - `count` gives the number of matching lines in each document;
+        - `content` gives the matching lines, with `before` and `after` lines of
+          context.
+
+        With `only_matching`, `content` gives the matched text and not the whole
+        line, without context and without empty matches. The first `offset` results
+        are skipped, and at most `limit` are returned. A negative number or an
+        unknown `output_mode` raises `ValueError`.
+
+        The search skips the same names as `glob`, and also binary documents and any
+        that can't be read. The call is refused as `BAD_PATTERN` if `re` rejects the
+        pattern. Nothing is locked.
         """
 
 
@@ -324,17 +340,16 @@ class Storage(Documents):
     def hold(self, *keys: str) -> AbstractContextManager[Documents]:
         """Keep documents locked across several calls.
 
-        The block gets an object with the commands of `Documents`. Through it
-        the held documents are read and changed without being locked again, and
-        other documents are locked for each call as usual. A change still names
-        the version it is based on. After the block the object raises
-        `RuntimeError`.
+        The `with` block gets an object with the commands of `Documents`. That object
+        reads and changes the held documents without locking them again. It locks any
+        other document for each call, as usual. A change must still name the version
+        it is based on. Using the object after the block raises `RuntimeError`.
 
-        Each key must name a document, or the call is `NOT_FOUND`. One that is
-        moved or deleted while the call waits for it is `STALE`. Calls that
-        hold the same documents don't block each other, in whatever order they
-        name them.
+        The call is refused as `NOT_FOUND` if a key doesn't name a document, and as
+        `STALE` if a document is moved or deleted while the call waits for it. Two
+        callers can name the same documents in any order without a deadlock.
 
-        Inside the block, use the object for a held document. A call on it
-        through this storage waits for the block to end, and so is `BUSY`.
+        Inside the block, always use the object for a held document. Calling this
+        storage for it instead would wait for the block to end, and is refused as
+        `BUSY`.
         """

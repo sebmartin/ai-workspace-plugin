@@ -1,8 +1,8 @@
 """One lock on one open file, by `flock` or in memory.
 
-The lock is in memory where there is no `fcntl` or the file system doesn't
-support `flock`. It then holds back this process only, not other processes.
-Where there is no `fcntl`, the lock can be taken before the file is opened.
+Windows has no `fcntl`, and some file systems don't support `flock`. The lock is
+then kept in memory, where it holds back other threads of this process but not
+other processes. Without `fcntl`, the lock can be taken before opening the file.
 
 `lockf` is not used: its locks belong to the process, so they don't hold back
 one thread from another.
@@ -28,23 +28,25 @@ Identity = tuple[int, int]
 
 _UNSUPPORTED = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.ENOLCK}
 
-# Shared by the whole process and never emptied.
+# The locks kept in memory. Every storage object in the process shares them, and
+# they are never removed.
 _memory: dict[Identity, threading.Lock] = {}
 
 
 def identity(file: BinaryIO) -> Identity:
-    """What tells one file from another, whatever name it was opened by."""
+    """The device and inode of an open file, which are the same under any name."""
     status = os.fstat(file.fileno())
     return status.st_dev, status.st_ino
 
 
 @contextmanager
 def locked(file: BinaryIO, *, exclusive: bool, timeout: float) -> Iterator[bool]:
-    """Hold a lock on `file`, waiting up to `timeout` seconds before `BUSY`.
+    """Hold a lock on `file`. Refused as `BUSY` after waiting `timeout` seconds.
 
-    Yields True when the lock is on `file` itself, so closing `file` would
-    release it, and False when the lock is in memory and `file` may be closed.
-    A lock in memory is exclusive whatever `exclusive` says.
+    Yields True when the lock is on `file` itself, which means that closing
+    `file` would release it. Yields False when the lock is in memory, and `file`
+    can then be closed. A lock in memory is always exclusive, even when
+    `exclusive` is False.
     """
     memory = _acquire(file, exclusive, timeout)
     try:
@@ -63,9 +65,10 @@ def in_memory() -> bool:
 
 @contextmanager
 def locked_unopened(file: Identity, *, timeout: float) -> Iterator[None]:
-    """Hold the lock in memory on a file that the caller has not opened yet.
+    """Hold the in-memory lock of a file that the caller has not opened yet.
 
-    Only for where `in_memory` is true. `BUSY` after `timeout` seconds.
+    Use this only when `in_memory()` is true. Refused as `BUSY` after waiting
+    `timeout` seconds.
     """
     memory = _memory.setdefault(file, threading.Lock())
     deadline = time.monotonic() + timeout
@@ -80,11 +83,12 @@ def locked_unopened(file: Identity, *, timeout: float) -> Iterator[None]:
 
 
 def _acquire(file: BinaryIO, exclusive: bool, timeout: float) -> "threading.Lock | None":
-    """Wait for the lock. Returns the lock taken in memory, or None for `flock`."""
+    """Wait for the lock. Returns the in-memory lock, or None if `flock` was used."""
     deadline = time.monotonic() + timeout
     memory = None if fcntl is not None else _memory_lock(file)
     while True:
-        # Pyright checks `sys.platform`, not `fcntl`, to skip this on Windows.
+        # The `sys.platform` test is for Pyright, which needs it to skip this
+        # branch when it checks the code for Windows.
         if sys.platform != "win32" and fcntl is not None and memory is None:
             kind = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
             try:

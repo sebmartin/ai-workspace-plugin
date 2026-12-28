@@ -13,8 +13,8 @@ from dataclasses import dataclass
 SNIFF = 8192
 _BOM = "\ufeff"
 _BOM_BYTES = _BOM.encode("utf-8")
-# Matched from the first carriage return of a run only: trying each of them
-# takes time that grows with the square of the run.
+# The lookbehind makes a match start only at the first `\r` of a run. Without it,
+# the search restarts at every `\r`, which is very slow on a long run of them.
 _ENDING = re.compile(r"(?<!\r)\r+\n")
 
 
@@ -39,8 +39,8 @@ def has_early_zero(head: bytes) -> bool:
 def decode(data: bytes) -> tuple[str, Style] | None:
     r"""The text of a document, with `\n` endings, and how it was laid out.
 
-    `None` for a binary document: a zero byte early on, or bytes that are not
-    UTF-8.
+    Returns `None` for a binary document, which is one with a zero byte near its
+    start or with bytes that aren't valid UTF-8.
     """
     if has_early_zero(data):
         return None
@@ -56,7 +56,7 @@ def decode(data: bytes) -> tuple[str, Style] | None:
 
 
 def encode(text: str, style: Style) -> bytes:
-    """The bytes of `text` laid out as `style` says.
+    """The bytes of `text`, with the line endings and byte order mark of `style`.
 
     Any ending in `text` is written as `style.newline`. A leading byte order
     mark in `text` is dropped, and one is written only when `style.bom` is set.

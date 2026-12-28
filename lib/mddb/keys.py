@@ -33,8 +33,9 @@ class Workspaces:
         for part in parts:
             if part == ".." or "\0" in part:
                 raise Refused(Code.OUTSIDE, key)
-            # On Windows these name another folder, drive or stream, or another
-            # file once the trailing dot or space is dropped.
+            # On Windows, a backslash separates folders and a colon names a drive
+            # or a stream. Windows also drops a trailing dot or space, so the name
+            # would lead to a different file.
             if _WINDOWS and ("\\" in part or ":" in part or part.endswith((".", " "))):
                 raise Refused(Code.OUTSIDE, key)
         return "/".join(parts)
@@ -44,18 +45,19 @@ class Workspaces:
         name, *parts = self.normalise(key).split("/")
         root = self._workspaces[name]
         real = Path(os.path.realpath(root.joinpath(*parts)))
-        # Python 3.12 stops resolving at a symlink loop and then applies any `..`
-        # by name, which can leave a link in the result. Resolving again shows it.
+        # At a symlink loop, Python 3.12 stops resolving and returns a path that
+        # can still contain a link. Resolving such a path again gives a different
+        # result, so comparing the two detects it.
         resolved = Path(os.path.realpath(real)) == real
         if resolved and any(real.is_relative_to(base) for base in self._bases(root)):
             return real
         raise Refused(Code.OUTSIDE, key)
 
     def entry(self, key: str) -> Path:
-        """The path of the last name in a key, not followed if it is a symlink.
+        """The path a key names. If that is a symlink, the path of the link itself.
 
-        The folders above it are resolved, and must be inside the workspace. A
-        workspace folder and its `links` folders are followed.
+        The folders above it are resolved and must be inside the workspace. A
+        workspace folder or one of its `links` folders is always followed.
         """
         parts = self.normalise(key).split("/")
         if len(parts) == 1 or self.is_link("/".join(parts)):
@@ -68,7 +70,7 @@ class Workspaces:
         return len(parts) == 2 and parts[1] in self._links
 
     def link_targets(self) -> set[Path]:
-        """Where the workspace folders and `links` folders that are links lead."""
+        """The targets of the workspace and `links` folders that are symlinks."""
         return {
             Path(os.path.realpath(folder))
             for root in self._workspaces.values()
