@@ -279,7 +279,11 @@ class _Commands(Documents):
             # lose what that caller writes to it.
             if os.fstat(file.fileno()).st_size or not _still_named(path, file):
                 raise Refused(Code.EXISTS)
-            _overwrite(file, data)
+            try:
+                _overwrite(file, data)
+            except BaseException:
+                _discard(path, file)
+                raise
         return Written(version=version_of(data))
 
     def _path(self, key: str) -> Path:
@@ -547,6 +551,20 @@ def _overwrite(file: BinaryIO, data: bytes) -> None:
     file.write(data)
     file.truncate()
     file.flush()
+
+
+def _discard(path: Path, file: BinaryIO) -> None:
+    """Remove a new document that could not be written, while it is locked.
+
+    Errors are left alone, for the one that stopped the write to be raised.
+    """
+    # A lock in memory outlasts the file, and Windows can't remove an open one.
+    # Any other lock ends when the file is closed.
+    if in_memory():
+        with suppress(OSError):  # closing tries to write what is left again
+            file.close()
+    with suppress(OSError):
+        path.unlink()
 
 
 def _still_named(path: Path, file: BinaryIO) -> bool:

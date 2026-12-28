@@ -440,3 +440,18 @@ def test_nothing_moves_to_where_a_broken_link_leads(to, root, tmp_path, symlink,
         storage.move_prefix("w/t", to)
     assert (root / "t" / "a.md").read_bytes() == b"a\n"
     assert list((tmp_path / "mnt").iterdir()) == []
+
+
+@pytest.mark.parametrize("call", ["write", "flush"])
+def test_a_create_that_fails_leaves_nothing(call, lock_kind, storage, root, monkeypatch):
+    def full(file, data):
+        if call == "flush":
+            file.write(data[:1])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local, "_overwrite", full)
+        with pytest.raises(OSError, match="No space"):
+            storage.write("w/new/a.md", "text\n")
+    assert list(root.iterdir()) == []
+    storage.write("w/new/a.md", "text\n")

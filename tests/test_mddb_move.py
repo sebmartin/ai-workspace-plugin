@@ -293,3 +293,17 @@ def test_a_waiting_create_has_the_file_closed(
         with refused("EXISTS"):
             waiting.result(5)
     assert all(p.read_bytes() == b"" for p in root.rglob("*.md"))
+
+
+def test_a_failed_create_is_removed_where_open_files_cannot_be(
+    windows_sharing, storage, root, monkeypatch
+):
+    from mddb import local
+
+    def full(file, data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(local, "_overwrite", full)
+    with pytest.raises(OSError, match="No space"):
+        storage.write("w/new/a.md", "text\n")
+    assert tree(root) == {}
