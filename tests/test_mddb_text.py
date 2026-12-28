@@ -37,3 +37,15 @@ def test_only_a_newline_ends_a_line():
 
 def test_version_covers_the_actual_bytes():
     assert version_of(b"a\n") != version_of(b"a\r\n")
+
+
+@pytest.mark.parametrize("data", [b"a\r\r\nb\r\n", b"a\nb\r\r\n"])
+def test_a_carriage_return_before_an_ending_is_refused(data):
+    assert decode(data) is None
+
+
+def test_a_document_with_one_ending_style_round_trips():
+    for data in [b"a\nb\n", b"a\r\nb\r\n", b"\xef\xbb\xbfa\r\nb\r\n"]:
+        decoded = decode(data)
+        assert decoded is not None
+        assert encode(*decoded) == data

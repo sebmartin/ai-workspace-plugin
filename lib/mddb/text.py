@@ -1,4 +1,4 @@
-"""Text format: versions, binary detection, line endings, byte order marks, lines.
+r"""Text format: versions, binary detection, line endings, byte order marks, lines.
 
 A document's text uses `\n` inside this package. Its bytes may use `\r\n`
 (git on Windows writes that on checkout), so `decode` remembers the ending
@@ -32,10 +32,12 @@ def has_early_zero(head: bytes) -> bool:
 
 
 def decode(data: bytes) -> tuple[str, Style] | None:
-    """The text of a document, with `\n` endings, and how it was laid out.
+    r"""The text of a document, with `\n` endings, and how it was laid out.
 
     `None` for a binary document: a zero byte early on, or bytes that are not
-    UTF-8.
+    UTF-8. Also `None` when a carriage return sits right before an ending
+    (`\r\r\n`): the text could not keep that `\r` and still encode back to the
+    same bytes, so the document is refused rather than changed.
     """
     if has_early_zero(data):
         return None
@@ -47,7 +49,10 @@ def decode(data: bytes) -> tuple[str, Style] | None:
         return None
     first = text.find("\n")
     newline = "\r\n" if first > 0 and text[first - 1] == "\r" else "\n"
-    return text.replace("\r\n", "\n"), Style(newline, bom)
+    normal = text.replace("\r\n", "\n")
+    if "\r\n" in normal:
+        return None
+    return normal, Style(newline, bom)
 
 
 def encode(text: str, style: Style) -> bytes:
@@ -66,7 +71,7 @@ def encode(text: str, style: Style) -> bytes:
 
 
 def lines_of(text: str) -> list[str]:
-    """The lines of `text`, each keeping its `\n`. Only `\n` ends a line."""
+    r"""The lines of `text`, each keeping its `\n`. Only `\n` ends a line."""
     parts = text.split("\n")
     lines = [part + "\n" for part in parts[:-1]]
     if parts[-1]:
