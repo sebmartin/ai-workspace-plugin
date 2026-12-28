@@ -251,8 +251,9 @@ class Documents(ABC):
         fields not given keep their value, order and quoting.
 
         `STALE` as for `write`, and `BINARY` for a binary document. It is
-        `FRONTMATTER_UNPARSEABLE` for a block that isn't valid YAML or has no
-        closing line. `edit` can repair such a block.
+        `FRONTMATTER_UNPARSEABLE` for a block that isn't valid YAML, has no
+        closing line, or can't be rewritten without changing another field.
+        `edit` can repair such a block.
         """
 
     @abstractmethod
