@@ -37,7 +37,7 @@ from mddb.interface import (
 from mddb.keys import Workspaces
 from mddb.locks import Identity, identity, in_memory, locked, locked_unopened
 from mddb.search import grep_text, matches_glob, matches_type, text_at, walk
-from mddb.text import Style, decode, encode, lines_of, version_of
+from mddb.text import Style, decode, encode, lines_of, normalise_newlines, version_of
 
 # What `os.link` fails with where there are no hard links, or no more of them.
 _NO_LINK = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK}
@@ -88,7 +88,7 @@ class _Commands(Documents):
     def edit(
         self, key: str, old: str, new: str, version: str, replace_all: bool = False
     ) -> Written:
-        old, new = _newlines(old), _newlines(new)
+        old, new = normalise_newlines(old), normalise_newlines(new)
 
         def edited(text: str) -> str:
             first = text.find(old) if old else -1
@@ -102,7 +102,7 @@ class _Commands(Documents):
         return self._change_text(key, version, edited)
 
     def insert(self, key: str, content: str, at: int | None = None, *, version: str) -> Written:
-        content = _newlines(content)
+        content = normalise_newlines(content)
 
         def inserted(text: str) -> str:
             lines = lines_of(text)
@@ -439,11 +439,6 @@ class LocalFiles(_Commands, Storage):
                 yield held
             finally:
                 held.close()
-
-
-def _newlines(text: str) -> str:
-    """`text` with the endings a document's text has inside this package."""
-    return text.replace("\r\n", "\n")
 
 
 def _compile(pattern: str, flags: int) -> re.Pattern[str]:

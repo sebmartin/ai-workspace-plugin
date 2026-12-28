@@ -393,3 +393,17 @@ def test_text_commands_refuse_binary(data, storage, root, refused):
         with refused("BINARY"):
             call()
     assert (root / "a.md").read_bytes() == data
+
+
+def test_a_text_file_with_doubled_carriage_returns(storage, root):
+    (root / "a.md").write_bytes(b"---\r\r\nn: 1\r\r\n---\r\r\none\r\r\ntwo needle\n")
+    document = storage.read("w/a.md")
+    assert document.content == "---\nn: 1\n---\none\ntwo needle\n"
+    assert storage.grep("needle", "w").keys == ["w/a.md"]
+    assert storage.frontmatter("w/a.md").fields == {"n": 1}
+
+    # Setting a field leaves the body alone. Writing text makes the file uniform.
+    written = storage.set_frontmatter("w/a.md", {"n": 2}, document.version)
+    assert (root / "a.md").read_bytes().endswith(b"---\r\r\none\r\r\ntwo needle\n")
+    storage.edit("w/a.md", "one\r\r\ntwo", "1\ntwo", written.version)
+    assert (root / "a.md").read_bytes() == b"---\r\nn: 2\r\n---\r\n1\r\ntwo needle\r\n"

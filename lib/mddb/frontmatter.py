@@ -21,6 +21,7 @@ from ruamel.yaml.scalarstring import (
 )
 
 from mddb.interface import Code, Refused
+from mddb.text import normalise_newlines
 
 
 def load(data: bytes) -> dict[str, Any]:
@@ -123,7 +124,7 @@ def _find(data: bytes) -> tuple[int, int | None] | None:
 
 def _text(data: bytes, start: int, end: int) -> str:
     r"""The text of a block, with `\n` endings, so comments keep no `\r`."""
-    return data[start:end].decode("utf-8").replace("\r\n", "\n")
+    return normalise_newlines(data[start:end].decode("utf-8"))
 
 
 def _starts(mapping: CommentedMap) -> dict[Any, int]:
