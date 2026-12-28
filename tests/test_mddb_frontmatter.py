@@ -3,6 +3,7 @@
 import datetime
 
 import pytest
+from mddb.interface import Refused
 
 BOM = b"\xef\xbb\xbf"
 LONG = "word " * 59 + "stop."  # 300 characters
@@ -144,7 +145,6 @@ def test_a_block_with_no_closing_line(storage, root, refused, data):
         (b"", b'---\ntitle: "T"\n---\n'),
         (b"---\n- a\n---\nx", b'---\ntitle: "T"\n---\n---\n- a\n---\nx'),
         (b"---\n~\n---\nx", b'---\ntitle: "T"\n---\n---\n~\n---\nx'),
-        (b"---\n# note\n---\nx", b'---\n# note\ntitle: "T"\n---\nx'),
     ],
 )
 def test_blocks_without_fields(storage, root, before, after):
@@ -197,64 +197,13 @@ def test_frontmatter_through_a_hold(storage):
 
 
 @pytest.mark.parametrize(
-    ("block", "fields", "after"),
-    [
-        ("a: 1\n# about b\nb: 2\n", {"a": None}, "# about b\nb: 2\n"),
-        ("tags:\n- x\n# about b\nb: 2\n", {"tags": ["y"]}, 'tags:\n- "y"\n# about b\nb: 2\n'),
-        ("tags:\n- x\n# about b\nb: 2\n", {"tags": None}, "# about b\nb: 2\n"),
-        ("# head\na: 1\n", {"a": None}, "# head\n"),
-        ("a: 1\n# tail\n", {"a": None}, "# tail\n"),
-        ("# head\na: 1\n# about b\nb: 2\n", {"a": None, "b": None}, "# head\n# about b\n"),
-        ("m:\n  k: 1\n  # inside\n  j: 2\nb: 2\n", {"m": None}, "# inside\nb: 2\n"),
-        (
-            "s: |\n  # text\nt:\n- x\n# about b\nb: 2\n",
-            {"t": None},
-            "s: |\n  # text\n# about b\nb: 2\n",
-        ),
-        ("s: |\n  # text\nb: 2\n", {"s": None}, "b: 2\n"),
-        ("a: old  # why\nb: 2\n", {"a": "new"}, 'a: "new" # why\nb: 2\n'),
-        ("a: |\n  t\n# about b\nb: 2\n", {"a": "new"}, 'a: "new"\n# about b\nb: 2\n'),
-        # Left on the field, these comments make ruamel.yaml raise, or write invalid YAML.
-        (
-            "a: |  # e\n  text\n# about b\nb: 2\n",
-            {"a": {"m": 1}},
-            "a:\n  m: 1\n# about b\nb: 2\n",
-        ),
-        (
-            "a:\n  - x\nb:  # e\n- x\n- y\n# about c\nc:\n  - x\n",
-            {"b": [], "c": "v"},
-            'a:\n- x\nb: []\n# about c\nc: "v"\n',
-        ),
-    ],
-)
-def test_comment_lines_stay_when_fields_change(storage, root, block, fields, after):
-    (root / "a.md").write_bytes(f"---\n{block}---\nbody\n".encode())
-    storage.set_frontmatter("w/a.md", fields, storage.read("w/a.md").version)
-    assert (root / "a.md").read_bytes() == f"---\n{after}---\nbody\n".encode()
-
-
-@pytest.mark.parametrize(
     "block",
     ["base: &d {x: 1, y: 2}\n<<: *d\n", "base: &d {x: 1, y: 2}\n<<: *d\nx: 3\n"],
 )
 def test_none_removes_a_field_that_a_merge_key_supplies(storage, root, block):
-    (root / "a.md").write_bytes(f"---\n# head\n{block}---\n".encode())
-    storage.set_frontmatter("w/a.md", {"x": None}, storage.read("w/a.md").version)
-    assert storage.frontmatter("w/a.md").fields == {"base": {"x": 1, "y": 2}, "y": 2}
-    assert (root / "a.md").read_bytes().startswith(b"---\n# head\n")
-
-
-@pytest.mark.parametrize(
-    "block",
-    [
-        "base: &d {x: 1}\n<<: *d\nz: 1  # why\n",
-        "base: &d {x: 1}\nz: 1  # why\n<<: *d\n",
-    ],
-)
-def test_a_merge_supplied_field_goes_without_taking_comments(storage, root, block):
     (root / "a.md").write_bytes(f"---\n{block}---\n".encode())
     storage.set_frontmatter("w/a.md", {"x": None}, storage.read("w/a.md").version)
-    assert (root / "a.md").read_bytes() == b"---\nbase: {x: 1}\nz: 1  # why\n---\n"
+    assert storage.frontmatter("w/a.md").fields == {"base": {"x": 1, "y": 2}, "y": 2}
 
 
 def test_nested_aliases_are_not_expanded(storage, root):
@@ -268,23 +217,27 @@ def test_nested_aliases_are_not_expanded(storage, root):
 
 
 @pytest.mark.parametrize(
-    ("block", "fields", "after"),
+    ("block", "fields"),
     [
-        ("b: |\n  t\nc: \n  # i7\nd: 2\n", {"c": None}, "b: |\n  t\n# i7\nd: 2\n"),
-        (
-            "l:\n  - >\n    t\n  # note\nd: 1\n",
-            {"d": 2},
-            "l:\n- >\n  t\n# note\nd: 2\n",
-        ),
+        ("b: |\n  t\nc: \n  # i7\nd: 2\n", {"c": None}),
+        ("l:\n  - >\n    t\n  # note\nd: 1\n", {"d": 2}),
+        ("a: |  # e\n  text\n# about b\nb: 2\n", {"a": {"m": 1}}),
+        ("a:\n  - x\nb:  # e\n- x\n- y\n# about c\nc:\n  - x\n", {"b": [], "c": "v"}),
     ],
 )
-def test_a_comment_does_not_move_into_block_text(storage, root, block, fields, after):
-    (root / "a.md").write_bytes(f"---\n{block}---\n".encode())
+def test_comments_never_change_another_field(storage, root, block, fields):
+    data = f"---\n{block}---\nbody\n".encode()
+    (root / "a.md").write_bytes(data)
     before = storage.frontmatter("w/a.md")
-    storage.set_frontmatter("w/a.md", fields, before.version)
-    assert (root / "a.md").read_bytes() == f"---\n{after}---\n".encode()
-    kept = {name: value for name, value in before.fields.items() if name not in fields}
-    assert {n: v for n, v in storage.frontmatter("w/a.md").fields.items() if n in kept} == kept
+    try:
+        storage.set_frontmatter("w/a.md", fields, before.version)
+    except Refused as refusal:
+        assert refusal.code == "FRONTMATTER_UNPARSEABLE"
+        assert (root / "a.md").read_bytes() == data
+    else:
+        kept = {n: v for n, v in before.fields.items() if n not in fields}
+        after = storage.frontmatter("w/a.md").fields
+        assert {n: v for n, v in after.items() if n not in fields} == kept
 
 
 @pytest.mark.parametrize(

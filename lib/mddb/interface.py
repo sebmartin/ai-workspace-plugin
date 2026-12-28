@@ -254,7 +254,8 @@ class Documents(ABC):
 
         A document with no frontmatter block gets one. Only the block is
         rewritten: the rest of the document stays the same, byte for byte, and
-        fields not given keep their value, order and quoting.
+        fields not given keep their value, order and quoting. A comment in the
+        block, such as one beside a changed field, may be moved or lost.
 
         `STALE` as for `write`, and `BINARY` for a binary document. It is
         `FRONTMATTER_UNPARSEABLE` for a block that isn't valid YAML, has no
