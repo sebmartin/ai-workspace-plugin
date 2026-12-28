@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from mddb import LocalFiles, Refused, local, locks
 
-LIB = Path(__file__).resolve().parent.parent / "lib"
+LIB = Path(__file__).resolve().parent.parent.parent / "lib"
 
 # Reads the version, waits to be released, then writes from that version.
 SCRIPT = """

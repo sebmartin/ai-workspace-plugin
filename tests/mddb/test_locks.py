@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from mddb import locks
 
-LIB = Path(__file__).resolve().parent.parent / "lib"
+LIB = Path(__file__).resolve().parent.parent.parent / "lib"
 
 
 @pytest.fixture
