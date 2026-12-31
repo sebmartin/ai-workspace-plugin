@@ -21,6 +21,7 @@ from ai_workspace.threads.v3.layout import create
 from ai_workspace.threads.v3.lifecycle import bring_back, retire
 from ai_workspace.threads.v3.moving import move
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
+from ai_workspace.threads.v3.sessions import Saved, save_session
 from ai_workspace.threads.v3.table import Row
 from ai_workspace.threads.v3.todos import add_todo, order_todos, set_todo_state
 
@@ -29,6 +30,7 @@ __all__ = [
     "Code",
     "Entry",
     "Row",
+    "Saved",
     "ThreadRefused",
     "add_todo",
     "bring_back",
@@ -47,6 +49,7 @@ __all__ = [
     "remove_row",
     "rename",
     "retire",
+    "save_session",
     "set_todo_state",
     "star_artifact",
     "unstar_artifact",
