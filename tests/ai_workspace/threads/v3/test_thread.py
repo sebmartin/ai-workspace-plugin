@@ -4,6 +4,7 @@ import shutil
 from datetime import date
 from pathlib import Path
 
+import mddb.local
 import pytest
 from ai_workspace.threads.v3.layout import create
 from ai_workspace.threads.v3.readme import section
@@ -16,6 +17,7 @@ from ai_workspace.threads.v3.thread import (
     readme_of,
     text_of,
 )
+from mddb import Refused
 
 ROOT = "workspace/threads/t"
 TEMPLATE = (
@@ -64,6 +66,17 @@ def test_a_thread_is_not_created_twice(thread, refused):
         create(thread, "t", TEMPLATE, today=date(2026, 2, 2))
 
 
+@pytest.mark.parametrize("names", [("README.md", "sessions-index.md"), ("memory.md",)])
+def test_a_folder_in_use_is_left_as_it_is(storage, workspace, refused, names):
+    # A schema 1 thread has no marker, so writing one would change its schema.
+    old = workspace / "threads/t"
+    old.mkdir()
+    for name in names:
+        (old / name).write_text("# Old\n")
+    with refused("EXISTS"):
+        create(Thread(storage, ROOT), "t", TEMPLATE)
+
+
 def test_a_create_that_stops_partway_is_not_yet_a_thread(
     storage, workspace, fail_write, refused
 ):
@@ -81,6 +94,25 @@ def test_holding_a_thread_that_is_gone(thread, folder, refused):
     with refused("NO_SUCH_THREAD") as info, thread.changing("README.md"):
         pass
     assert info.value.details == {"thread": "t"}
+
+
+def test_holding_a_thread_that_is_moved_while_waiting(thread, monkeypatch):
+    open_document = mddb.local._open_document
+
+    def open_then_archive(path, mode):
+        # A caller waits for a lock with the file open, so the move comes after.
+        file = open_document(path, mode)
+        thread.storage.move_prefix(ROOT, "workspace/archive/t")
+        return file
+
+    monkeypatch.setattr(mddb.local, "_open_document", open_then_archive)
+    with pytest.raises(ThreadRefused) as info, thread.changing("README.md"):
+        pass
+    assert info.value.code == "NO_SUCH_THREAD"
+    assert info.value.details == {"thread": "t"}
+    # Storage said the file was stale, and not that it wasn't found.
+    assert isinstance(info.value.__context__, Refused)
+    assert info.value.__context__.code == "STALE"
 
 
 def test_a_missing_index_is_never_an_empty_one(thread, folder, refused):
