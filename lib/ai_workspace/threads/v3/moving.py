@@ -5,6 +5,7 @@ kind, and the README. The file or folder is moved first, so a move that stops
 partway leaves rows that `point_at` can put right.
 """
 
+import unicodedata
 from dataclasses import replace
 
 from mddb import Code as StorageCode
@@ -19,6 +20,7 @@ from ai_workspace.threads.v3.table import (
     Row,
     checked,
     files_of,
+    is_url,
 )
 from ai_workspace.threads.v3.thread import (
     FOLDERS,
@@ -32,10 +34,19 @@ from ai_workspace.threads.v3.thread import (
 from ai_workspace.threads.v3.tiers import NEXT, STARTED
 
 _LIVE_INDEXES = tuple(file.name for file in INDEX_FILES if file.place == "live")
-# The thread's own files and folders.
+
+
+def _folded(path: str) -> str:
+    """`path` as a disk that ignores case and Unicode form compares it."""
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+# The thread's own files and folders, and the folders alone.
 _FIXED = frozenset(
-    f"./{name}" for name in (README, MEMORY, MARKER, *FOLDERS, *(file.name for file in INDEX_FILES))
+    _folded(f"./{name}")
+    for name in (README, MEMORY, MARKER, *FOLDERS, *(file.name for file in INDEX_FILES))
 )
+_FOLDER_NAMES = frozenset(_folded(f"./{name}") for name in FOLDERS)
 
 
 def _version_of(docs: Documents, key: str, link: str) -> str | None:
@@ -50,31 +61,56 @@ def _version_of(docs: Documents, key: str, link: str) -> str | None:
         return None
 
 
-def _moved(row: Row, source: str, target: str) -> Row:
-    """The row as it is once `source` is at `target`."""
-    if row.link != source and not row.link.startswith(f"{source}/"):
-        return row
-    return replace(row, link=target + row.link.removeprefix(source))
+def _split_at(link: str, path: str) -> tuple[str, str] | None:
+    """A row's link as the part that may spell `path`, and what comes after it.
 
-
-def _check_link(kinds: list[KindIndexes], indexes: KindIndexes, link: str, to: str) -> None:
-    """Refuse a link that a row of this kind can't be given.
-
-    It must be asked before any row in memory is changed, so that `at` finds only
-    the rows that are not being moved.
+    A link typed by hand, such as `./a//b.md`, is read as storage reads it.
     """
-    # The folder of each kind has the kind's name.
-    if not link.startswith(f"./{indexes.kind}/"):
-        raise ThreadRefused(Code.WRONG_FOLDER, path=to, folder=indexes.kind)
-    checked("link", link)
-    for other in kinds:
-        if entry := other.at(link):
-            raise ThreadRefused(
-                Code.ALREADY_INDEXED,
-                label=entry.row.label,
-                title=entry.row.title,
-                path=link,
-            )
+    if is_url(link):
+        return None
+    try:
+        parts = inside(link).split("/")
+    except ThreadRefused:
+        return None
+    depth = len(path.split("/"))
+    head = "/".join(parts[:depth])
+    if _folded(head) != _folded(path):
+        return None
+    return head, "".join(f"/{part}" for part in parts[depth:])
+
+
+def _listed(docs: Documents, thread: Thread, path: str) -> bool:
+    """Whether the thread holds a file at or under `path`, spelled exactly so."""
+    key = thread.key(path)
+    return any(
+        found.key == key or found.key.startswith(f"{key}/")
+        for found in docs.glob("**", thread.root)
+    )
+
+
+def _rest_after(docs: Documents, thread: Thread, link: str, source: str) -> str | None:
+    """What follows `source` in a row's link, or None if the row doesn't lead into it."""
+    split = _split_at(link, source)
+    if split is None:
+        return None
+    head, rest = split
+    if head == source:
+        return rest
+    # Another spelling. A disk that takes both for one file lists only one of them.
+    same = exists(docs, thread.key(head)) and not (
+        _listed(docs, thread, head) and _listed(docs, thread, source)
+    )
+    return rest if same else None
+
+
+def _leads_to(docs: Documents, thread: Thread, link: str, target: str) -> bool:
+    """Whether a row would lead to what is moved to `target`, where nothing is yet."""
+    split = _split_at(link, target)
+    if split is None:
+        return False
+    head = split[0]
+    # Another spelling with no file may name the target, on a disk that ignores case.
+    return head == target or not exists(docs, thread.key(head))
 
 
 def move(thread: Thread, path: str, to: str) -> Changed:
@@ -84,7 +120,7 @@ def move(thread: Thread, path: str, to: str) -> Changed:
     """
     with thread.changing(*_LIVE_INDEXES, README) as docs:
         source, target = inside(path), inside(to)
-        if source in _FIXED:
+        if _folded(source) in _FIXED:
             raise ThreadRefused(Code.NOT_MOVABLE, path=source)
         key, new_key = thread.key(source), thread.key(target)
         version = _version_of(docs, key, source)
@@ -92,21 +128,41 @@ def move(thread: Thread, path: str, to: str) -> Changed:
             raise ThreadRefused(Code.INTO_ITSELF, path=source, to=target)
         if exists(docs, new_key):
             raise ThreadRefused(Code.EXISTS, path=target)
+        # A thread may not have a folder yet, and a file would take its name.
+        if _folded(target) in _FOLDER_NAMES:
+            raise ThreadRefused(Code.NOT_MOVABLE, path=target)
 
         kinds = [KindIndexes(docs, thread.root, kind) for kind in KINDS]
         entries: list[Entry] = []
         changes: list[tuple[KindIndexes, Place, list[Row]]] = []
         for indexes in kinds:
+            # The folder of each kind has the kind's name.
+            folder = f"./{indexes.kind}/"
             for file in files_of(indexes.kind):
-                before = indexes.rows(file.place)
-                after = [_moved(row, source, target) for row in before]
-                if after == before:
-                    continue
-                for old, new in zip(before, after, strict=True):
-                    if new != old:
-                        _check_link(kinds, indexes, new.link, target)
-                        entries.append(Entry(indexes.kind, file.place, new))
-                changes.append((indexes, file.place, after))
+                after: list[Row] = []
+                changed = False
+                for row in indexes.rows(file.place):
+                    rest = _rest_after(docs, thread, row.link, source)
+                    if rest is None:
+                        if _leads_to(docs, thread, row.link, target):
+                            raise ThreadRefused(
+                                Code.ALREADY_INDEXED,
+                                label=row.label,
+                                title=row.title,
+                                path=row.link,
+                            )
+                    else:
+                        link = target + rest
+                        if not link.startswith(folder):
+                            raise ThreadRefused(
+                                Code.WRONG_FOLDER, path=target, folder=indexes.kind
+                            )
+                        row = replace(row, link=checked("link", link))
+                        entries.append(Entry(indexes.kind, file.place, row))
+                        changed = True
+                    after.append(row)
+                if changed:
+                    changes.append((indexes, file.place, after))
 
         # Only the started and next todos are listed in the README.
         todos = kinds[KINDS.index("todos")]

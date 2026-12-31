@@ -1,8 +1,12 @@
 """Moving files and folders together with the rows that link to them."""
 
+import os
+from pathlib import Path
+
 import pytest
 from ai_workspace.threads.v3 import Changed, add_todo, find_label, move, point_at
 from ai_workspace.threads.v3.table import Row
+from mddb.keys import Workspaces
 
 
 def started_todo(thread, put) -> str:
@@ -174,3 +178,118 @@ def test_a_damaged_index_of_another_kind_refuses_a_move(thread, put, refused):
     with refused("INDEX_UNREADABLE") as info:
         move(thread, "todos/a.md", "todos/b.md")
     assert info.value.details["file"] == "decisions-index.md"
+
+
+@pytest.mark.parametrize("to", ["todos", "decisions", "attachments", "Attachments"])
+def test_nothing_is_moved_to_the_name_of_a_folder_that_is_not_there_yet(
+    thread, put, refused, to
+):
+    put("artifacts/x.md", "# X\n")
+    with refused("NOT_MOVABLE") as info:
+        move(thread, "artifacts/x.md", to)
+    assert info.value.details == {"path": f"./{to}"}
+
+
+@pytest.mark.parametrize("path", ["readme.md", "Todos-Index.md", "ATTACHMENTS"])
+def test_another_spelling_of_the_threads_own_names_is_not_movable(thread, refused, path):
+    with refused("NOT_MOVABLE"):
+        move(thread, path, "artifacts/x")
+
+
+@pytest.mark.parametrize(
+    ("row", "path", "to"),
+    [
+        ("artifacts/gone.md", "attachments/other.md", "artifacts/gone.md"),
+        ("artifacts//gone.md", "attachments/other.md", "artifacts/gone.md"),
+        ("artifacts/gone/a.md", "attachments/more", "artifacts/gone"),
+        ("artifacts/Gone.md", "attachments/other.md", "artifacts/gone.md"),
+    ],
+)
+def test_nothing_is_moved_to_where_a_row_already_leads(
+    thread, put, seed, refused, row, path, to
+):
+    put("attachments/other.md", "# Other\n")
+    put("attachments/more/a.md", "# More\n")
+    seed("artifacts-index.md", artifact("A1", row))
+    with refused("ALREADY_INDEXED") as info:
+        move(thread, path, to)
+    assert info.value.details["label"] == "A1"
+
+
+@pytest.mark.parametrize(
+    ("row", "moved"),
+    [
+        ("artifacts//site/a.md", "./artifacts/web/a.md"),
+        ("artifacts/./site/", "./artifacts/web"),
+        ("artifacts/old/../site/a.md", "./artifacts/web/a.md"),
+    ],
+)
+def test_a_hand_typed_spelling_of_a_link_is_moved(thread, put, seed, row, moved):
+    put("artifacts/site/a.md", "# A\n")
+    seed("artifacts-index.md", artifact("A1", row))
+    move(thread, "artifacts/site", "artifacts/web")
+    assert find_label(thread, "A1").row.link == moved
+
+
+def test_names_that_differ_in_case_are_different_files_where_the_disk_says_so(
+    thread, folder, put, seed
+):
+    put("artifacts/site/a.md", "# A\n")
+    put("artifacts/Site/a.md", "# Other\n")
+    if len(list((folder / "artifacts").iterdir())) == 1:
+        pytest.skip("this disk does not tell the two apart")
+    seed("artifacts-index.md", artifact("A1", "artifacts/Site/a.md"))
+    assert move(thread, "artifacts/site", "artifacts/web") == Changed()
+
+
+def _as_listed(path: Path) -> Path:
+    """`path` with each name spelled as its folder lists it."""
+    real = Path(path.anchor)
+    for part in path.parts[1:]:
+        names = os.listdir(real) if real.is_dir() else []
+        if part not in names:
+            part = next((n for n in names if n.casefold() == part.casefold()), part)
+        real /= part
+    return real
+
+
+@pytest.fixture
+def folding_disk(monkeypatch):
+    """Storage takes names that differ only in case for one file, as on macOS."""
+    for name in ("path", "entry"):
+        original = getattr(Workspaces, name)
+        monkeypatch.setattr(
+            Workspaces,
+            name,
+            lambda places, key, original=original: _as_listed(original(places, key)),
+        )
+
+
+@pytest.mark.parametrize(
+    ("row", "path"),
+    [
+        ("artifacts/site/a.md", "artifacts/Site"),
+        ("artifacts/Site/a.md", "artifacts/site"),
+        ("artifacts/SITE/A.md", "artifacts/site/a.md"),
+    ],
+)
+def test_a_row_that_spells_the_moved_path_in_another_case_follows_it(
+    thread, folder, put, seed, folding_disk, row, path
+):
+    put("artifacts/site/a.md", "# A\n")
+    seed("artifacts-index.md", artifact("A1", row))
+    to = "artifacts/web.md" if path.endswith(".md") else "artifacts/web"
+    [entry] = move(thread, path, to).entries
+    # A moved folder keeps the name of the file in it.
+    link = "./artifacts/web.md" if to.endswith(".md") else "./artifacts/web/a.md"
+    assert entry.row.link == link
+    assert (folder / entry.row.link).read_text() == "# A\n"
+
+
+@pytest.mark.parametrize("path", ["readme.md", "Memory.md"])
+def test_the_threads_own_files_are_safe_on_a_disk_that_ignores_case(
+    thread, put, refused, folding_disk, path
+):
+    put("memory.md", "Notes\n")
+    with refused("NOT_MOVABLE"):
+        move(thread, path, "artifacts/x.md")
