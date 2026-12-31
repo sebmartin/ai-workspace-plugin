@@ -19,6 +19,7 @@ from ai_workspace.threads.v3.entries import (
 from ai_workspace.threads.v3.indexes import Changed, Entry
 from ai_workspace.threads.v3.layout import create
 from ai_workspace.threads.v3.lifecycle import bring_back, retire
+from ai_workspace.threads.v3.moving import move
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
 from ai_workspace.threads.v3.table import Row
 from ai_workspace.threads.v3.todos import add_todo, order_todos, set_todo_state
@@ -40,6 +41,7 @@ __all__ = [
     "list_artifact",
     "list_entries",
     "log_decision",
+    "move",
     "order_todos",
     "point_at",
     "remove_row",
