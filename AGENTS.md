@@ -55,6 +55,10 @@ ai-workspace-plugin/                # Plugin repository
 │   ├── config.py                   # the user-global config.json
 │   ├── plugin.py                   # plugin root, templates, get_skill_file
 │   ├── text.py                     # frontmatter and YAML helpers
+│   ├── catalog.py                  # create, list, archive and restore threads;
+│   │                               # for schema 3, not used by the tools yet
+│   ├── linking.py                  # link and unlink two threads;
+│   │                               # for schema 3, not used by the tools yet
 │   └── threads/                    # the thread concept
 │       ├── __init__.py             # the API: one function per operation
 │       ├── schema.py               # schema -> module, and the two counters
@@ -67,7 +71,8 @@ ai-workspace-plugin/                # Plugin repository
 │   ├── CLAUDE.md.template          # One-line "@AGENTS.md" import for Claude
 │   ├── settings.json.template      # Claude-only permission allowlist
 │   ├── thread-session-template.md
-│   └── decision-template.md
+│   ├── decision-template.md
+│   └── v3/                         # templates of schema 3, not used by the tools yet
 ├── scripts/
 │   ├── sync-codex-agents.py        # Regenerates .codex-plugin/agents/*.toml from agents/*.md
 │   └── privacy_check_regression.py # Runs the privacy checker over the regression cases
