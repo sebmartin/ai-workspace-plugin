@@ -139,13 +139,10 @@ def copy_title(thread: Thread, path: str) -> Changed:
     if found.title is None and not found.problem:
         return Changed()
     entry = None
-    [live] = [file.name for file in files_of(kind) if file.place == "live"]
     try:
         # Looked up first without the README, since `changing_kind` refuses a
-        # damaged one even if there turns out to be nothing to write. The live
-        # index is held, so that no row moves between the reads of the files.
-        with thread.changing(live) as docs:
-            entry = KindIndexes(docs, thread.root, kind).at(link)
+        # damaged one even if there turns out to be nothing to write.
+        entry = KindIndexes(thread.storage, thread.root, kind).at(link)
         if entry is None:
             return Changed()
         if found.problem:

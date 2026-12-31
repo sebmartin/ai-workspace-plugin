@@ -86,10 +86,7 @@ class KindIndexes:
         self.kind: Kind = kind
         self._docs = docs
         self._root = root
-        # In the order that decides which row counts.
-        self._indexes: dict[Place, _Index] = {
-            file.place: self._read(file) for file in files_of(kind)
-        }
+        self._indexes: dict[Place, _Index] = self._read_all()
 
     def _key(self, name: str) -> str:
         return f"{self._root}/{name}"
@@ -108,6 +105,26 @@ class KindIndexes:
         if self.kind == "todos" and file.place == "live":
             rows = grouped(rows)
         return _Index(file, table.columns, rows, document.content, document.version)
+
+    def _read_all(self) -> dict[Place, _Index]:
+        """The files of the kind as they all were at one moment.
+
+        A caller that holds nothing could otherwise read one file before a change
+        and the next after it, and miss a row that was moving between them. So
+        the files are read until a second reading finds them as the first did.
+        A change adds a row to one file before it takes it out of the other, so
+        what is there at any one moment has every entry.
+        """
+        files = files_of(self.kind)
+        found = [self._read(file) for file in files]
+        # One file is always read whole.
+        while len(files) > 1:
+            again = [self._read(file) for file in files]
+            if [index.version for index in again] == [index.version for index in found]:
+                break
+            found = again
+        # In the order that decides which row counts.
+        return {index.file.place: index for index in found}
 
     def rows(self, place: Place) -> list[Row]:
         return list(self._indexes[place].rows)

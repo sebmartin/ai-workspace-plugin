@@ -3,8 +3,10 @@
 import shutil
 
 import pytest
+from ai_workspace.threads.v3 import list_artifact, resume, star_artifact
 from ai_workspace.threads.v3.entries import find_label, find_path, list_entries
 from ai_workspace.threads.v3.table import Row
+from mddb.local import _Commands
 
 
 def todo(label: str, state: str, name: str = "") -> Row:
@@ -88,3 +90,31 @@ def test_looking_up_in_a_thread_that_is_gone(thread, folder, refused):
     for path in ("todos/a.md", "memory.md"):
         with refused("NO_SUCH_THREAD"):
             find_path(thread, path)
+
+
+@pytest.mark.parametrize(
+    "look",
+    [
+        lambda thread: labels(list_entries(thread, "artifacts")),
+        lambda thread: [find_label(thread, "A1").row.label],
+        lambda thread: [e.row.label for e in [find_path(thread, "artifacts/a.md")] if e],
+        lambda thread: ["A1"] if "- A1 [A](./artifacts/a.md)" in resume(thread) else [],
+    ],
+    ids=["list_entries", "find_label", "find_path", "resume"],
+)
+def test_an_artifact_starred_while_the_indexes_are_read(thread, put, monkeypatch, look):
+    """The star takes the row out of a file that is read after the one it adds it to."""
+    list_artifact(thread, put("artifacts/a.md", "x\n"), "A")
+    original = _Commands.read
+    starred = []
+
+    def starred_between_the_reads(docs, key, *args, **kwargs):
+        # The starred file has been read by now, and the live one not yet.
+        if key.endswith("artifacts-index.md") and not starred:
+            starred.append(True)
+            star_artifact(thread, "A1", "when planning")
+        return original(docs, key, *args, **kwargs)
+
+    monkeypatch.setattr(_Commands, "read", starred_between_the_reads)
+    assert look(thread) == ["A1"]
+    assert starred
