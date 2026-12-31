@@ -11,7 +11,7 @@ from ai_workspace.threads import validate_thread_name
 from ai_workspace.threads.v3.layout import create
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
 from ai_workspace.threads.v3.table import INDEX_FILES
-from ai_workspace.threads.v3.thread import MARKER, README, Thread
+from ai_workspace.threads.v3.thread import MARKER, README, Thread, exists
 from ai_workspace.workspace import names_one_directory
 
 WORKSPACE = "workspace"
@@ -96,10 +96,15 @@ def archive_thread(storage: Storage, name: str) -> None:
     if _there(storage, target):
         raise ThreadRefused(Code.EXISTS, thread=name, where="archived")
 
-    held = [README]
-    if schema_of(storage, name) == SCHEMA:
-        held += [file.name for file in INDEX_FILES if file.place == "live"]
-    with thread.changing(*held) as docs:
+    # The marker isn't asked, because a change doesn't read it, and a schema 3
+    # thread with a damaged marker still takes changes. An index that is missing
+    # can't be held, and no change that needs it can be in progress.
+    indexes = [
+        file.name
+        for file in INDEX_FILES
+        if file.place == "live" and exists(storage, thread.key(file.name))
+    ]
+    with thread.changing(README, *indexes) as docs:
         docs.move_prefix(thread.root, target)
 
 

@@ -276,3 +276,40 @@ def test_a_change_that_waited_for_an_archive_is_refused(thread, workspace):
     assert info.value.code == "NO_SUCH_THREAD"
     assert not (workspace / "threads" / "t").exists()
     assert not (workspace / "archive" / "t" / "todos").exists()
+
+
+@pytest.mark.parametrize("marker", ["<<<<<<< ours\n3\n", "2\n", None])
+def test_a_damaged_marker_does_not_let_a_change_be_overtaken(storage, thread, workspace, marker):
+    # Changes don't read the marker, so what archiving holds can't depend on it.
+    path = workspace / "threads" / "t" / "schema-version"
+    if marker is None:
+        path.unlink()
+    else:
+        path.write_text(marker)
+
+    with ThreadPoolExecutor() as pool:
+        with thread.changing("decisions-index.md") as docs:
+            archiving = pool.submit(archive_thread, storage, "t")
+            _waits(archiving)
+            docs.write(thread.key("decisions/a.md"), "a")
+        archiving.result(timeout=10)
+
+    assert (workspace / "archive" / "t" / "decisions" / "a.md").exists()
+    assert not (workspace / "threads" / "t").exists()
+
+
+@pytest.mark.parametrize("missing", LIVE_INDEXES)
+def test_a_thread_missing_an_index_can_still_be_archived(storage, thread, workspace, missing):
+    live = workspace / "threads" / "t"
+    (live / missing).unlink()
+    before = _files_under(live)
+    other = next(name for name in LIVE_INDEXES if name != missing)
+
+    with ThreadPoolExecutor() as pool:
+        with thread.changing(other):
+            archiving = pool.submit(archive_thread, storage, "t")
+            _waits(archiving)
+        archiving.result(timeout=10)
+
+    assert not live.exists()
+    assert _files_under(workspace / "archive" / "t") == before
