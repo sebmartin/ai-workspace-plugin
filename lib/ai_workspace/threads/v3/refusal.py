@@ -7,6 +7,8 @@ from typing import Any
 class Code(StrEnum):
     """Why an operation was refused."""
 
+    NO_SUCH_THREAD = "NO_SUCH_THREAD"
+    OUTSIDE_THREAD = "OUTSIDE_THREAD"
     INDEX_UNREADABLE = "INDEX_UNREADABLE"
     UNREPRESENTABLE = "UNREPRESENTABLE"
     README_UNREADABLE = "README_UNREADABLE"
