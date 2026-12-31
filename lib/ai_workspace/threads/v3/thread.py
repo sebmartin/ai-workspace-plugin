@@ -43,12 +43,12 @@ def holding(storage: Storage, keys: Sequence[str]) -> Iterator[Documents]:
             docs = stack.enter_context(storage.hold(*keys))
         except Refused as refused:
             if refused.code in (StorageCode.NOT_FOUND, StorageCode.STALE):
-                _check_still_there(storage, keys)
+                check_still_there(storage, keys)
             raise
         yield docs
 
 
-def _check_still_there(docs: Documents, keys: Sequence[str]) -> None:
+def check_still_there(docs: Documents, keys: Sequence[str]) -> None:
     """Refuse for the first key whose thread or index file is gone."""
     indexes = {file.name for file in INDEX_FILES}
     for key in keys:

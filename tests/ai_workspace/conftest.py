@@ -64,6 +64,18 @@ def put(folder: Path):
     return write
 
 
+@pytest.fixture
+def seed(put):
+    """`seed(name, *rows)` writes the index file `name` holding those rows."""
+    from ai_workspace.threads.v3.table import INDEX_FILES, Table, render
+
+    def write(name: str, *rows) -> None:
+        file = next(file for file in INDEX_FILES if file.name == name)
+        put(name, render(file, Table(file.columns, rows)))
+
+    return write
+
+
 def _bytes_under(folder: Path) -> dict[Path, bytes]:
     return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
 

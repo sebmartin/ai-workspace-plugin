@@ -1,0 +1,205 @@
+"""All the index files of one kind, read and changed together.
+
+Every change to a kind holds its live index and reads all its files. That keeps
+labels unique, and lets a change that stopped partway be repeated.
+"""
+
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+
+from mddb import Code as StorageCode
+from mddb import Documents, Refused
+
+from ai_workspace.threads.v3.readme import check_todos, with_todos
+from ai_workspace.threads.v3.refusal import Code, ThreadRefused
+from ai_workspace.threads.v3.table import (
+    PREFIXES,
+    IndexFile,
+    Kind,
+    Place,
+    Row,
+    Table,
+    files_of,
+    parse,
+    render,
+)
+from ai_workspace.threads.v3.thread import (
+    README,
+    Thread,
+    check_still_there,
+    readme_of,
+)
+from ai_workspace.threads.v3.tiers import grouped
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One row and the file it is in."""
+
+    kind: Kind
+    place: Place
+    row: Row
+
+
+@dataclass(frozen=True, kw_only=True)
+class Changed:
+    """What a change did."""
+
+    entries: tuple[Entry, ...] = ()  # as they are after the change
+    file_unchanged: tuple[str, ...] = ()  # links of entry files that were left alone
+    title_problem: str = ""  # a code
+    next: int = 0
+    next_empty: bool = False
+    star_dropped: str = ""
+
+
+def kind_of(label: str) -> Kind:
+    """The kind of entry that a label names."""
+    for kind, prefix in PREFIXES.items():
+        if re.fullmatch(f"{prefix}[1-9][0-9]*", label):
+            return kind
+    raise ThreadRefused(Code.NO_SUCH_ENTRY, label=label)
+
+
+@dataclass
+class _Index:
+    """One index file as it was last read or written, and its rows in memory."""
+
+    file: IndexFile
+    columns: tuple[str, ...]
+    rows: list[Row]
+    text: str
+    version: str
+
+
+class KindIndexes:
+    """The index files of one kind.
+
+    `put`, `drop` and `set_rows` change the rows in memory only, so that an
+    operation can make every change that may be refused before it writes.
+    """
+
+    def __init__(self, docs: Documents, root: str, kind: Kind):
+        self.kind: Kind = kind
+        self._docs = docs
+        self._root = root
+        # In the order that decides which row counts.
+        self._indexes: dict[Place, _Index] = {
+            file.place: self._read(file) for file in files_of(kind)
+        }
+
+    def _key(self, name: str) -> str:
+        return f"{self._root}/{name}"
+
+    def _read(self, file: IndexFile) -> _Index:
+        key = self._key(file.name)
+        try:
+            document = self._docs.read(key)
+        except Refused as refused:
+            if refused.code == StorageCode.NOT_FOUND:
+                check_still_there(self._docs, [key])
+            raise
+        table = parse(file, document.content)
+        assert document.content is not None  # `parse` refuses a file that isn't text
+        rows = list(table.rows)
+        if self.kind == "todos" and file.place == "live":
+            rows = grouped(rows)
+        return _Index(file, table.columns, rows, document.content, document.version)
+
+    def rows(self, place: Place) -> list[Row]:
+        return list(self._indexes[place].rows)
+
+    def _all(self) -> Iterator[Entry]:
+        """Every row of every file, the ones that count first."""
+        for place, index in self._indexes.items():
+            for row in index.rows:
+                yield Entry(self.kind, place, row)
+
+    def entries(self) -> list[Entry]:
+        """One entry for each label."""
+        found: dict[str, Entry] = {}
+        for entry in self._all():
+            found.setdefault(entry.row.label, entry)
+        return list(found.values())
+
+    def find(self, label: str) -> Entry:
+        for entry in self._all():
+            if entry.row.label == label:
+                return entry
+        raise ThreadRefused(Code.NO_SUCH_ENTRY, label=label)
+
+    def at(self, link: str) -> Entry | None:
+        """The entry with a row for `link`, in any of the files."""
+        return next((entry for entry in self._all() if entry.row.link == link), None)
+
+    def next_label(self) -> str:
+        highest = max((int(entry.row.label[1:]) for entry in self._all()), default=0)
+        return f"{PREFIXES[self.kind]}{highest + 1}"
+
+    def set_rows(self, place: Place, rows: list[Row]) -> None:
+        self._indexes[place].rows = list(rows)
+
+    def put(self, place: Place, row: Row, at: int | None = None) -> None:
+        """Add a row, at the bottom unless `at` says where.
+
+        A row with the same label and link is replaced where it is, which is what
+        lets a change that stopped partway be repeated.
+        """
+        rows = self._indexes[place].rows
+        for index, there in enumerate(rows):
+            if there.label == row.label:
+                if there.link != row.link:
+                    raise ThreadRefused(
+                        Code.LABEL_CONFLICT, label=row.label, links=(there.link, row.link)
+                    )
+                rows[index] = row
+                return
+        rows.insert(len(rows) if at is None else at, row)
+
+    def drop(self, label: str, *places: Place) -> None:
+        for place in places:
+            self.set_rows(place, [row for row in self.rows(place) if row.label != label])
+
+    def write(self, *places: Place) -> None:
+        """Write these files in this order, leaving out any that wouldn't change."""
+        for place in places:
+            index = self._indexes[place]
+            text = render(index.file, Table(index.columns, tuple(index.rows)))
+            if text != index.text:
+                written = self._docs.write(self._key(index.file.name), text, index.version)
+                index.text, index.version = text, written.version
+
+    def check_readme(self) -> None:
+        """Refuse a README that `write_readme` couldn't rewrite."""
+        if self.kind == "todos":
+            content = readme_of(self._docs, self._root).content
+            assert content is not None  # `readme_of` refuses a README that isn't text
+            check_todos(content)
+
+    def write_readme(self) -> None:
+        """Rewrite the Todos section. Other kinds have no part of the README."""
+        if self.kind != "todos":
+            return
+        readme = readme_of(self._docs, self._root)
+        assert readme.content is not None  # `readme_of` refuses a README that isn't text
+        text = with_todos(readme.content, self.rows("live"))
+        if text != readme.content:
+            self._docs.write(self._key(README), text, readme.version)
+
+
+@contextmanager
+def changing_kind(thread: Thread, kind: Kind) -> Iterator[tuple[Documents, KindIndexes]]:
+    """Hold what a change to one kind needs, and read it.
+
+    The live index is held even when only another file of the kind changes, and
+    the README too for todos.
+    """
+    names = [file.name for file in files_of(kind) if file.place == "live"]
+    if kind == "todos":
+        names.append(README)
+    with thread.changing(*names) as docs:
+        indexes = KindIndexes(docs, thread.root, kind)
+        indexes.check_readme()
+        yield docs, indexes
