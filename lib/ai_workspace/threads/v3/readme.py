@@ -157,6 +157,14 @@ def checked_items(
                 raise ThreadRefused(Code.ITEM_EMPTY, field=field)
             if item.splitlines() != [item]:
                 raise ThreadRefused(Code.ITEM_HAS_LINE_BREAK, field=field)
+            # A lone surrogate, which a JSON escape can give, would stop the write.
+            try:
+                item.encode()
+            except UnicodeEncodeError:
+                reason = "it has text that UTF-8 can't encode"
+                raise ThreadRefused(
+                    Code.UNREPRESENTABLE, field=field, reason=reason
+                ) from None
     return checked["recently"], checked["up_next"]
 
 

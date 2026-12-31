@@ -208,6 +208,18 @@ def test_what_is_refused(thread, refused, changes, code):
         save(thread, **changes)
 
 
+@pytest.mark.parametrize("field", ["recently", "up_next"])
+def test_a_status_item_that_cannot_be_stored(thread, folder, refused, field):
+    readme = (folder / "README.md").read_bytes()
+    index = (folder / "sessions-index.md").exists()
+    with refused("UNREPRESENTABLE") as info:
+        save(thread, **{field: ["a \ud800"]})
+    assert info.value.details["field"] == field
+    assert not (folder / "sessions").exists()
+    assert (folder / "sessions-index.md").exists() is index
+    assert (folder / "README.md").read_bytes() == readme
+
+
 def test_a_file_that_is_not_text_is_not_replaced(thread, put, refused):
     path = put("sessions/20261231-2352-login.md", b"caf\xe9")
     version = thread.storage.read(thread.key(path)).version
