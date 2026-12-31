@@ -194,12 +194,14 @@ def changing_kind(thread: Thread, kind: Kind) -> Iterator[tuple[Documents, KindI
     """Hold what a change to one kind needs, and read it.
 
     The live index is held even when only another file of the kind changes, and
-    the README too for todos.
+    the README too for todos. A thread without a README is refused.
     """
     names = [file.name for file in files_of(kind) if file.place == "live"]
     if kind == "todos":
         names.append(README)
     with thread.changing(*names) as docs:
+        # Holding the indexes works without a README, so it is looked for here.
+        check_still_there(docs, [thread.key(README)])
         indexes = KindIndexes(docs, thread.root, kind)
         indexes.check_readme()
         yield docs, indexes

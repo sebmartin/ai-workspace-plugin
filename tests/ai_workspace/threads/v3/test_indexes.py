@@ -237,3 +237,12 @@ def test_a_thread_that_is_gone(thread, of, folder, refused):
         of("todos")
     with refused("NO_SUCH_THREAD"), changing_kind(thread, "todos"):
         pass
+
+
+@pytest.mark.parametrize("kind", ["todos", "decisions", "artifacts", "sessions"])
+def test_a_change_to_a_thread_without_a_readme(thread, folder, refused, kind):
+    # The indexes are all there, so holding them says nothing about the README.
+    (folder / "README.md").unlink()
+    with refused("NO_SUCH_THREAD") as info, changing_kind(thread, kind):
+        pass
+    assert info.value.details == {"thread": "t"}
