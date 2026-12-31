@@ -22,6 +22,7 @@ from ai_workspace.threads.v3.table import (
     Row,
     Table,
     files_of,
+    lost_column,
     parse,
     render,
 )
@@ -147,9 +148,13 @@ class KindIndexes:
         A row with the same label and link is replaced where it is, which is what
         lets a change that stopped partway be repeated. A row from another file
         may have cells in unknown columns, and those columns are added to this
-        one so that the cells aren't lost.
+        one so that the cells aren't lost. A row with a cell this file has no
+        room for is refused.
         """
         index = self._indexes[place]
+        if column := lost_column(index.file, row):
+            reason = f"{index.file.name} uses the column of that name for something else"
+            raise ThreadRefused(Code.UNREPRESENTABLE, field=column, reason=reason)
         rows = index.rows
         found = next((i for i, there in enumerate(rows) if there.label == row.label), None)
         if found is None:

@@ -4,6 +4,8 @@ from dataclasses import replace
 
 import pytest
 from ai_workspace.threads.v3 import (
+    Code,
+    ThreadRefused,
     add_todo,
     bring_back,
     find_label,
@@ -267,3 +269,18 @@ def test_a_label_that_names_nothing(full_thread, refused, label):
         retire(full_thread, label, "done")
     with refused("NO_SUCH_ENTRY"):
         bring_back(full_thread, label, "next")
+
+
+def test_a_retire_that_would_lose_an_added_cell_is_refused(full_thread, folder, writes):
+    """An added column may have the name of one that the retired file needs."""
+    index = folder / "artifacts-index.md"
+    header, dashes, row = index.read_text().splitlines()
+    index.write_text(f"{header} State |\n{dashes}---|\n{row} draft |\n")
+    before = {path.name: path.read_text() for path in folder.glob("artifacts-*.md")}
+    writes.clear()
+    with pytest.raises(ThreadRefused) as refused:
+        retire(full_thread, "A1", "stale")
+    assert refused.value.code == Code.UNREPRESENTABLE
+    assert refused.value.details["field"] == "State"
+    assert writes == []
+    assert {path.name: path.read_text() for path in folder.glob("artifacts-*.md")} == before

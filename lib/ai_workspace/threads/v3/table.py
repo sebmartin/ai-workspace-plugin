@@ -273,6 +273,18 @@ def _cell(file: IndexFile, row: Row, column: str) -> str:
     return getattr(row, _FIELDS[column])
 
 
+def lost_column(file: IndexFile, row: Row) -> str:
+    """A column of `row` whose cell `file` couldn't keep, or "" if there is none.
+
+    A column that someone added to one index may have the name of a column that
+    `file` needs, and then the field of the row is written in its place.
+    """
+    for column, cell in row.extra.items():
+        if cell and column in file.columns and cell != _cell(file, row, column):
+            return column
+    return ""
+
+
 def render(file: IndexFile, table: Table) -> str:
     """The text of `file` holding `table`, in the table's own columns."""
     header = _line(list(table.columns)) + "|---" * len(table.columns) + "|\n"
