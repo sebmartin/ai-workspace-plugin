@@ -161,3 +161,20 @@ def test_a_refused_change_changes_nothing(thread, seed, refused, label, argument
             "state": "superseded",
             "allowed": ("proposed", "partially-locked", "locked"),
         }
+
+
+def test_a_replaced_decision_keeps_the_cells_of_added_columns(thread, folder, seed):
+    (folder / "decisions-index.md").write_text(
+        "| # | State | Decision | Summary | Added | Owner | Due |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| D1 | locked | [A](./decisions/a.md) | | 2026-12-01 | Seb | |\n"
+    )
+    seed("decisions-retired.md", Row("D2", "B", "./decisions/b.md", state="withdrawn"))
+    log_decision(thread, "New", text="x", replaces=["D1"])
+    retired = (folder / "decisions-retired.md").read_text()
+    # An empty cell has nothing to lose, so `Due` is not added.
+    assert retired.startswith("| # | State | Decision | Summary | Added | Owner |\n")
+    assert [(row.label, row.extra) for row in rows_of(folder, "retired")] == [
+        ("D2", {"Owner": ""}),
+        ("D1", {"Owner": "Seb"}),
+    ]

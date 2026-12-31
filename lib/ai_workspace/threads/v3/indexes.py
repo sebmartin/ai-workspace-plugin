@@ -145,18 +145,24 @@ class KindIndexes:
         """Add a row, at the bottom unless `at` says where.
 
         A row with the same label and link is replaced where it is, which is what
-        lets a change that stopped partway be repeated.
+        lets a change that stopped partway be repeated. A row from another file
+        may have cells in unknown columns, and those columns are added to this
+        one so that the cells aren't lost.
         """
-        rows = self._indexes[place].rows
-        for index, there in enumerate(rows):
-            if there.label == row.label:
-                if there.link != row.link:
-                    raise ThreadRefused(
-                        Code.LABEL_CONFLICT, label=row.label, links=(there.link, row.link)
-                    )
-                rows[index] = row
-                return
-        rows.insert(len(rows) if at is None else at, row)
+        index = self._indexes[place]
+        rows = index.rows
+        found = next((i for i, there in enumerate(rows) if there.label == row.label), None)
+        if found is None:
+            rows.insert(len(rows) if at is None else at, row)
+        elif rows[found].link == row.link:
+            rows[found] = row
+        else:
+            raise ThreadRefused(
+                Code.LABEL_CONFLICT, label=row.label, links=(rows[found].link, row.link)
+            )
+        index.columns += tuple(
+            name for name, cell in row.extra.items() if cell and name not in index.columns
+        )
 
     def drop(self, label: str, *places: Place) -> None:
         for place in places:
