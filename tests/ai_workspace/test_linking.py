@@ -70,14 +70,23 @@ def test_the_parent_can_be_removed_without_naming_it(storage, workspace, pair):
     assert _both(workspace) == before
 
 
-def test_threads_with_older_names_can_be_linked(storage, workspace):
+@pytest.mark.parametrize(
+    ("older", "target"),
+    [
+        ("Q3 planning", "Q3%20planning"),
+        ("notes [old]", "notes%20[old]"),
+        ("Q3\u00a0planning", "Q3\u00a0planning"),
+    ],
+)
+def test_threads_with_older_names_can_be_linked(storage, workspace, older, target):
     create_thread(storage, "a")
-    shutil.copytree(workspace / "threads" / "a", workspace / "threads" / "Q3 planning")
+    shutil.copytree(workspace / "threads" / "a", workspace / "threads" / older)
 
-    link(storage, "a", "Related", "Q3 planning")
+    link(storage, "a", "Parent", older)
+    link(storage, "a", "Parent", older)
 
-    assert b"(../Q3%20planning/README.md)" in _readme(workspace, "a").read_bytes()
-    assert unlink(storage, "Q3 planning", "Related", "a") == Unlinked("a")
+    assert f"(../{target}/README.md)".encode() in _readme(workspace, "a").read_bytes()
+    assert unlink(storage, older, "Child", "a") == Unlinked("a")
 
 
 @pytest.mark.parametrize("parent", ["[c](../c/README.md)", "the old plan"])

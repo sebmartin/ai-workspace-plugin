@@ -19,7 +19,14 @@ _ROLES: dict[str, Role] = {
     "**Child Threads**": "Child",
     "**Related Threads**": "Related",
 }
-_LINK = re.compile(r"\[([^\]]*)\]\(\.\./([^/)\s]+)/README\.md\)")
+# The text of a link may hold a bracket behind a backslash. The target ends only at
+# ASCII whitespace, as in Markdown, so a folder name may hold any other space.
+_LINK = re.compile(
+    r"\[((?:\\[\[\]]|\\(?![\[\]])|[^\]\\])*)\]"
+    r"\(\.\./([^/) \t\n\r\f\v]+)/README\.md\)"
+)
+_BRACKET = re.compile(r"[\[\]]")
+_ESCAPED_BRACKET = re.compile(r"\\([\[\]])")
 _SEPARATOR = re.compile(r"[,\u00b7]")
 _KEY_LINE = re.compile(r"\*\*[^*]+\*\*:")
 # What starts a note. A hyphen needs a space after it, so that a name can hold one.
@@ -61,7 +68,7 @@ def _links_in(role: Role, value: str) -> list[Link]:
         if dash := _NOTE.match(rest):
             note = rest[dash.end() :].strip(" \t,·")
             rest = ""
-        links.append(Link(role, name, link[1], note))
+        links.append(Link(role, name, _ESCAPED_BRACKET.sub(r"\1", link[1]), note))
         links += _unlinked(role, rest)
     links += _unlinked(role, value[at:])
     return links
@@ -123,7 +130,8 @@ def add_link(text: str, role: Role, name: str) -> str:
     found = [at for at, line_role in _role_lines(lines) if line_role == role]
     if any(link.name == name for at in found for link in _links_in(role, _value(lines[at]))):
         return text
-    added = f"[{name}]({encode_link(f'../{name}/README.md')})"
+    shown = _BRACKET.sub(r"\\\g<0>", name)
+    added = f"[{shown}]({encode_link(f'../{name}/README.md')})"
     if found:
         value = _value(lines[found[0]])
         value = added if _is_empty(value) else f"{value}, {added}"

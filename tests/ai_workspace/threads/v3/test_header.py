@@ -185,6 +185,24 @@ def test_a_name_that_is_not_kebab_case_is_encoded_in_the_link():
     assert remove_link(added, "Child", "Q3 planning") == child("None")
 
 
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        ("notes [old]", r"[notes \[old\]](../notes%20[old]/README.md)"),
+        ("a]b", r"[a\]b](../a]b/README.md)"),
+        ("a[b", r"[a\[b](../a[b/README.md)"),
+        ("a\u00a0b", "[a\u00a0b](../a\u00a0b/README.md)"),
+        ("a\u3000b", "[a\u3000b](../a\u3000b/README.md)"),
+    ],
+)
+def test_a_link_to_an_unusual_name_reads_back(name, written):
+    added = add_link(child(B), "Child", name)
+    assert added == child(f"{B}, {written}")
+    assert parse_links(added)[1] == Link("Child", name, name, "")
+    assert add_link(added, "Child", name) == added
+    assert remove_link(added, "Child", name) == child(B)
+
+
 def test_two_spaces_at_the_end_of_a_line_are_kept():
     assert add_link(child(f"{B}  "), "Child", "a") == child(f"{B}, {A}  ")
 
