@@ -174,8 +174,8 @@ from ai_workspace.threads.v1 import resume       # unchanged from v1
 from ai_workspace.threads.v2.thread import save_session  # new or changed in v2
 ```
 
-Import only from the schema directly below. v3 names v2, never v1, even for a
-function whose body is v1's. That keeps retiring a schema to one hop: move what
+Import only from the schema directly below. A v5 would name v4, never v3, even for a
+function whose body is v3's. That keeps retiring a schema to one hop: move what
 its successor still uses into that successor, and nothing above it changes.
 `v3` is the exception: it shares no code with `v1` or `v2`, so that `v2` can be
 deleted whole.
