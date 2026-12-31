@@ -129,8 +129,21 @@ def decode_link(cell: str) -> str:
     return cell if is_url(cell) else unquote(cell, errors="strict")
 
 
+def check_encodable(field: str, value: str) -> None:
+    """Refuse text that would stop the write it is part of.
+
+    A lone surrogate, which a JSON escape can give, has no UTF-8 form.
+    """
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        reason = "it has text that UTF-8 can't encode"
+        raise ThreadRefused(Code.UNREPRESENTABLE, field=field, reason=reason) from None
+
+
 def checked(field: str, value: str) -> str:
     """`value` without outer whitespace, if a cell can hold it as `field`."""
+    check_encodable(field, value)
     if value and value.splitlines() != [value]:
         reason = "it has a line break"
     elif field != "link" and "|" in value:

@@ -10,7 +10,13 @@ from mddb import Documents, Refused
 
 from ai_workspace.threads.v3.indexes import KindIndexes
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
-from ai_workspace.threads.v3.table import Row, checked, encode_link, is_url
+from ai_workspace.threads.v3.table import (
+    Row,
+    check_encodable,
+    checked,
+    encode_link,
+    is_url,
+)
 from ai_workspace.threads.v3.thread import exists, inside, text_of
 from ai_workspace.threads.v3.titles import title_in
 
@@ -141,6 +147,8 @@ def prepare(
     """
     if not path and text is None:
         raise ThreadRefused(Code.LINK_REQUIRED)
+    if text is not None:
+        check_encodable("text", text)
     link = ""
     content = text
     if indexes.kind == "todos" and text is None and is_url(path):

@@ -22,7 +22,7 @@ from ai_workspace.threads.v3.readme import (
     with_status,
 )
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
-from ai_workspace.threads.v3.table import Row, checked
+from ai_workspace.threads.v3.table import Row, check_encodable, checked
 from ai_workspace.threads.v3.thread import README, Thread, exists, inside, readme_of
 from ai_workspace.threads.v3.titles import split_block
 
@@ -131,6 +131,8 @@ def save_session(
         if not body.strip():
             raise ThreadRefused(Code.BODY_EMPTY)
         title = checked("title", title)
+        for field, value in (("summary", summary), ("keywords", keywords), ("body", body)):
+            check_encodable(field, value)
         readme = readme_of(docs, thread.root)
         assert readme.content is not None  # `readme_of` refuses a README that isn't text
         check_status(readme.content)

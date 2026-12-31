@@ -82,6 +82,13 @@ def test_a_name_ending_in_what_strip_removes_reads_back(file, end):
     assert parse(file, render(file, table)) == table
 
 
+@pytest.mark.parametrize("field", ["title", "summary", "description", "read_when", "link"])
+def test_text_that_utf8_cannot_encode_is_refused(field):
+    with pytest.raises(ThreadRefused) as info:
+        checked(field, "a\ud800")
+    assert info.value.code == "UNREPRESENTABLE" and info.value.details["field"] == field
+
+
 def test_only_what_would_break_a_link_is_encoded():
     assert encode_link("./a b(1)|50%#?é.md") == "./a%20b%281%29%7C50%25%23%3Fé.md"
     assert encode_link("./a\tb\\c.md") == "./a%09b%5Cc.md"

@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import date
 
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
-from ai_workspace.threads.v3.table import Row, encode_link
+from ai_workspace.threads.v3.table import Row, check_encodable, encode_link
 from ai_workspace.threads.v3.tiers import BACKLOG, NEXT, PARKED, STARTED, counts, shown
 
 MAX_ABOUT_WORDS = 50
@@ -157,14 +157,7 @@ def checked_items(
                 raise ThreadRefused(Code.ITEM_EMPTY, field=field)
             if item.splitlines() != [item]:
                 raise ThreadRefused(Code.ITEM_HAS_LINE_BREAK, field=field)
-            # A lone surrogate, which a JSON escape can give, would stop the write.
-            try:
-                item.encode()
-            except UnicodeEncodeError:
-                reason = "it has text that UTF-8 can't encode"
-                raise ThreadRefused(
-                    Code.UNREPRESENTABLE, field=field, reason=reason
-                ) from None
+            check_encodable(field, item)
     return checked["recently"], checked["up_next"]
 
 
@@ -173,6 +166,7 @@ def checked_about(about: str) -> str:
     about = about.strip()
     if not about:
         raise ThreadRefused(Code.ABOUT_EMPTY)
+    check_encodable("about", about)
     words = len(about.split())
     if words > MAX_ABOUT_WORDS:
         raise ThreadRefused(Code.ABOUT_TOO_LONG, limit=MAX_ABOUT_WORDS, words=words)
