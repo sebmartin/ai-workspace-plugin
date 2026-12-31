@@ -188,8 +188,15 @@ def _row(file: IndexFile, columns: tuple[str, ...], line: str) -> Row | None:
     cut = linked.rfind("](")
     if not linked.startswith("[") or not linked.endswith(")") or cut < 0:
         return None
+    written = linked[cut + 2 : -1]
+    # What would be encoded on writing is never in a written link, apart from the
+    # % of an escape. Here it is hand-written text, such as a tooltip or a
+    # fragment, and encoding it would make the link lead somewhere else.
+    unsafe = _URL_UNSAFE if is_url(written) else _FILE_LINK_UNSAFE
+    if unsafe.search(written.replace("%", "")):
+        return None
     try:
-        link = decode_link(linked[cut + 2 : -1])
+        link = decode_link(written)
     except UnicodeDecodeError:
         return None
     # An encoded line break would be written back as a real one.

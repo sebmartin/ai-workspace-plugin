@@ -157,9 +157,22 @@ GOOD = "| T1 | next | [a](./todos/a.md) | 2026-12-20 |\n"
     # A decoded line break or a byte that isn't UTF-8 could not be written back.
     (HEAD + "| T1 | next | [a](./todos/a%0Ab.md) | x |\n", [3]),
     (HEAD + "| T1 | next | [a](./todos/a%FF.md) | x |\n", [3]),
+    # Text the next write would encode into another destination.
+    (HEAD + "| T1 | next | [a](./todos/a.md) (old) | x |\n", [3]),       # trailing text
+    (HEAD + "| T1 | next | [a](./todos/a.md)(old) | x |\n", [3]),
+    (HEAD + '| T1 | next | [a](./todos/a.md "tip") | x |\n', [3]),       # a tooltip
+    (HEAD + '| T1 | next | [a](https://x.org "a tip") | x |\n', [3]),
+    (HEAD + "| T1 | next | [a](https://x.org)(old) | x |\n", [3]),
+    (HEAD + "| T1 | next | [a](./todos/a.md#part) | x |\n", [3]),        # a fragment
+    (HEAD + "| T1 | next | [a](./todos/a.md?raw) | x |\n", [3]),
 ])
 def test_a_table_that_cannot_be_kept_is_refused(text, lines):
     assert bad_lines(TODOS, text) == lines
+
+
+def test_a_url_keeps_its_query_and_fragment():
+    text = HEAD + "| T1 | next | [a](https://x.org/p?q=1&r=%20#part) | x |\n"
+    assert render(TODOS, parse(TODOS, text)) == text
 
 
 def test_a_refusal_gives_the_text_of_each_line():
