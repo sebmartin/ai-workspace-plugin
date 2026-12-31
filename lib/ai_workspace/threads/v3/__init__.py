@@ -7,7 +7,15 @@ from ai_workspace.threads.v3.artifacts import (
     unstar_artifact,
 )
 from ai_workspace.threads.v3.decisions import change_decision, log_decision
-from ai_workspace.threads.v3.entries import find_label, find_path, list_entries
+from ai_workspace.threads.v3.entries import (
+    copy_title,
+    find_label,
+    find_path,
+    list_entries,
+    point_at,
+    remove_row,
+    rename,
+)
 from ai_workspace.threads.v3.indexes import Changed, Entry
 from ai_workspace.threads.v3.layout import create
 from ai_workspace.threads.v3.lifecycle import bring_back, retire
@@ -25,6 +33,7 @@ __all__ = [
     "bring_back",
     "change_artifact",
     "change_decision",
+    "copy_title",
     "create",
     "find_label",
     "find_path",
@@ -32,6 +41,9 @@ __all__ = [
     "list_entries",
     "log_decision",
     "order_todos",
+    "point_at",
+    "remove_row",
+    "rename",
     "retire",
     "set_todo_state",
     "star_artifact",

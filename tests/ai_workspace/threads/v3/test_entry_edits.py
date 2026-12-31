@@ -1,0 +1,308 @@
+"""Renaming entries, copying titles, pointing rows at files and removing rows."""
+
+import pytest
+from ai_workspace.threads.v3 import (
+    Changed,
+    add_todo,
+    copy_title,
+    find_label,
+    list_artifact,
+    log_decision,
+    point_at,
+    remove_row,
+    rename,
+    retire,
+    star_artifact,
+)
+from ai_workspace.threads.v3.table import Row
+
+
+def titled(line: str) -> str:
+    return f"---\n{line}\n---\n# Body\n"
+
+
+def todo_file(thread, put, text: str, state: str = "next") -> str:
+    """Add T1 for the file `todos/a.md` holding `text`, and return its link."""
+    link = put("todos/a.md", text)
+    add_todo(thread, "Old", link=link, state=state)
+    return link
+
+
+@pytest.mark.parametrize("state", ["started", "next"])
+def test_renaming_a_shown_todo(thread, folder, put, writes, state):
+    todo_file(thread, put, titled("title: Old"), state)
+    writes.clear()
+    done = rename(thread, "T1", "  Fix login #12 ")
+    assert writes == ["todos/a.md", "todos-index.md", "README.md"]
+    assert (folder / "todos/a.md").read_text() == titled('title: "Fix login #12"')
+    [entry] = done.entries
+    assert (entry.place, entry.row.label, entry.row.title) == ("live", "T1", "Fix login #12")
+    assert find_label(thread, "T1") == entry
+    assert "- T1 [Fix login #12](./todos/a.md)" in (folder / "README.md").read_text()
+    assert done.file_unchanged == ()
+
+
+def test_renaming_a_backlog_todo_leaves_the_readme(thread, put, writes):
+    todo_file(thread, put, titled("title: Old"), "backlog")
+    writes.clear()
+    rename(thread, "T1", "New")
+    assert writes == ["todos/a.md", "todos-index.md"]
+
+
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        ("artifacts/data.json", b'{"title": "Old"}\n'),
+        ("artifacts/plain.md", b"# Old\n"),
+        ("artifacts/image.bin", b"\x00\x01"),
+        ("artifacts/site/index.md", titled("title: Old").encode()),
+    ],
+)
+def test_renaming_what_has_no_title_to_set(thread, folder, put, writes, path, content):
+    link = put(path, content)
+    if "site" in path:
+        link = "./artifacts/site"
+    list_artifact(thread, link, "Old")
+    writes.clear()
+    done = rename(thread, "A1", "New")
+    assert writes == ["artifacts-index.md"]
+    assert done.file_unchanged == ()
+    assert done.entries[0].row.title == "New"
+    assert (folder / path).read_bytes() == content
+
+
+def test_renaming_an_entry_whose_file_is_gone(thread, folder, put, writes):
+    todo_file(thread, put, titled("title: Old"))
+    (folder / "todos/a.md").unlink()
+    writes.clear()
+    assert rename(thread, "T1", "New").file_unchanged == ()
+    assert writes == ["todos-index.md", "README.md"]
+
+
+def test_renaming_a_url_todo(thread, writes):
+    add_todo(thread, "Old", link="https://example.com/issues/1", state="next")
+    writes.clear()
+    assert rename(thread, "T1", "New").file_unchanged == ()
+    assert writes == ["todos-index.md", "README.md"]
+
+
+def test_renaming_a_file_with_a_broken_block(thread, folder, put, writes):
+    todo_file(thread, put, titled("a: b: c"))
+    writes.clear()
+    done = rename(thread, "T1", "New")
+    assert done.file_unchanged == ("./todos/a.md",)
+    assert done.entries[0].row.title == "New"
+    assert writes == ["todos-index.md", "README.md"]
+    assert (folder / "todos/a.md").read_text() == titled("a: b: c")
+
+
+def test_renaming_a_retired_entry(thread, folder, put, writes):
+    todo_file(thread, put, titled("title: Old"))
+    retire(thread, "T1", "done")
+    writes.clear()
+    [entry] = rename(thread, "T1", "New").entries
+    assert (entry.place, entry.row.state, entry.row.title) == ("retired", "done", "New")
+    assert writes == ["todos/a.md", "todos-retired.md"]
+    assert (folder / "todos/a.md").read_text() == titled('title: "New"')
+
+
+def test_renaming_a_starred_artifact(thread, put, writes):
+    list_artifact(thread, put("artifacts/a.md", "x\n"), "Old")
+    star_artifact(thread, "A1", "when planning")
+    writes.clear()
+    [entry] = rename(thread, "A1", "New").entries
+    assert (entry.place, entry.row.read_when) == ("starred", "when planning")
+    assert writes == ["artifacts-starred.md"]
+
+
+@pytest.mark.parametrize(
+    ("label", "title", "code"),
+    [("T1", "a|b", "UNREPRESENTABLE"), ("T1", "  ", "UNREPRESENTABLE"),
+     ("T9", "New", "NO_SUCH_ENTRY"), ("nonsense", "New", "NO_SUCH_ENTRY")],
+)
+def test_a_rename_that_is_refused(thread, put, refused, label, title, code):
+    todo_file(thread, put, titled("title: Old"))
+    with refused(code):
+        rename(thread, label, title)
+
+
+@pytest.mark.parametrize("state", ["next", "backlog"])
+def test_a_changed_title_reaches_the_row(thread, folder, put, writes, state):
+    link = todo_file(thread, put, titled("title: Old"), state)
+    put(link, titled("title: New"))
+    writes.clear()
+    done = copy_title(thread, "todos/a.md")
+    assert [(e.row.label, e.row.title) for e in done.entries] == [("T1", "New")]
+    assert done.title_problem == ""
+    readme = ["README.md"] if state == "next" else []
+    assert writes == ["todos-index.md", *readme]
+    assert find_label(thread, "T1") == done.entries[0]
+
+
+@pytest.mark.parametrize("text", [titled("title: Old"), "# No title\n", titled("title: []")])
+def test_a_write_that_changes_no_title(thread, put, writes, text):
+    put(todo_file(thread, put, titled("title: Old")), text)
+    writes.clear()
+    assert copy_title(thread, "./todos/a.md") == Changed()
+    assert writes == []
+
+
+@pytest.mark.parametrize("path", ["todos/other.md", "todos/gone.md", "todos"])
+def test_a_path_without_a_row(thread, put, writes, path):
+    put("todos/other.md", titled("title: Other"))
+    assert copy_title(thread, path) == Changed()
+    assert writes == []
+
+
+@pytest.mark.parametrize(
+    ("line", "problem"),
+    [
+        ("title: Fix login #12", "TITLE_UNQUOTED_HASH"),
+        ('title: "a|b"', "UNREPRESENTABLE"),
+        ("a: b: c", "FRONTMATTER_UNPARSEABLE"),
+    ],
+)
+def test_a_title_that_cannot_be_used(thread, put, writes, line, problem):
+    put(todo_file(thread, put, titled("title: Old")), titled(line))
+    writes.clear()
+    done = copy_title(thread, "todos/a.md")
+    assert done.title_problem == problem
+    assert [e.row.title for e in done.entries] == ["Old"]
+    assert writes == []
+
+
+@pytest.mark.parametrize(
+    "path", ["memory.md", "README.md", "todos-index.md", "attachments/a.md"]
+)
+def test_a_path_that_no_row_can_have(thread, put, monkeypatch, path):
+    put("attachments/a.md", titled("title: A"))
+
+    def hold(*keys):
+        raise AssertionError(f"{keys} were locked")
+
+    monkeypatch.setattr(thread.storage, "hold", hold)
+    assert copy_title(thread, path) == Changed()
+
+
+def test_a_session_takes_its_files_title(thread, put, seed, writes):
+    link = put("sessions/20260101-1000-a.md", titled("title: New"))
+    seed("sessions-index.md", Row("S1", "Old", link, added="2026-01-01"))
+    writes.clear()
+    assert copy_title(thread, link).entries[0].row.title == "New"
+    assert writes == ["sessions-index.md"]
+
+
+def test_a_retired_entry_takes_its_files_title(thread, put, writes):
+    link = todo_file(thread, put, titled("title: Old"))
+    retire(thread, "T1", "done")
+    put(link, titled("title: New"))
+    writes.clear()
+    [entry] = copy_title(thread, link).entries
+    assert (entry.place, entry.row.title) == ("retired", "New")
+    assert writes == ["todos-retired.md"]
+
+
+def test_pointing_a_row_at_another_file(thread, folder, put, writes):
+    add_todo(thread, "First", text="x\n", state="next")
+    todo_file(thread, put, "x\n")
+    add_todo(thread, "Third", text="x\n", state="next")
+    before = find_label(thread, "T2").row
+    link = put("todos/b c.md", titled("title: Not taken"))
+    writes.clear()
+    [entry] = point_at(thread, "T2", "todos/b c.md").entries
+    assert entry.row == Row("T2", "Old", link, state="next", added=before.added)
+    assert entry.place == "live"
+    assert find_label(thread, "T2") == entry
+    assert writes == ["todos-index.md", "README.md"]
+    lines = (folder / "todos-index.md").read_text().splitlines()
+    assert [line.split("|")[1].strip() for line in lines[2:]] == ["T1", "T2", "T3"]
+    assert "- T2 [Old](./todos/b%20c.md)" in (folder / "README.md").read_text()
+
+
+def test_pointing_a_retired_row(thread, put, writes):
+    todo_file(thread, put, "x\n")
+    retire(thread, "T1", "done")
+    link = put("todos/b.md", "x\n")
+    writes.clear()
+    [entry] = point_at(thread, "T1", link).entries
+    assert (entry.place, entry.row.link) == ("retired", link)
+    assert writes == ["todos-retired.md"]
+
+
+def test_pointing_a_row_at_its_own_file(thread, put, writes):
+    link = todo_file(thread, put, "x\n")
+    before = find_label(thread, "T1")
+    writes.clear()
+    assert point_at(thread, "T1", "todos/./a.md").entries == (before,)
+    assert before.row.link == link
+    assert writes == []
+
+
+@pytest.mark.parametrize(
+    ("path", "code"),
+    [
+        ("todos/gone.md", "MISSING"),
+        ("artifacts/x.md", "WRONG_FOLDER"),
+        ("todos/other.md", "ALREADY_INDEXED"),
+        ("../elsewhere.md", "OUTSIDE_THREAD"),
+    ],
+)
+def test_a_point_that_is_refused(thread, put, refused, path, code):
+    todo_file(thread, put, "x\n")
+    put("artifacts/x.md", "x\n")
+    add_todo(thread, "Other", link=put("todos/other.md", "x\n"))
+    with refused(code):
+        point_at(thread, "T1", path)
+
+
+def test_removing_a_row(thread, folder, put, writes):
+    todo_file(thread, put, "x\n")
+    before = find_label(thread, "T1")
+    writes.clear()
+    done = remove_row(thread, "T1")
+    assert done.entries == (before,)
+    assert done.next_empty is False  # The backlog holds nothing to pick from.
+    assert writes == ["todos-index.md", "README.md"]
+    assert (folder / "todos/a.md").read_text() == "x\n"
+    assert "| T1 |" not in (folder / "todos-index.md").read_text()
+    assert "Old" not in (folder / "README.md").read_text()
+    assert add_todo(thread, "Again", text="y\n").entries[0].row.label == "T1"
+
+
+def test_removing_the_last_next_todo_is_reported(thread):
+    add_todo(thread, "Soon", text="x\n", state="next")
+    add_todo(thread, "Later", text="x\n")
+    assert remove_row(thread, "T1").next_empty
+
+
+@pytest.mark.parametrize("fails", ["artifacts-index.md", "artifacts-starred.md"])
+def test_removing_a_label_from_every_index(thread, folder, put, fail_write, fails):
+    """A star and then a retire that stopped partway leave three rows."""
+    list_artifact(thread, put("artifacts/a.md", "x\n"), "Plan")
+    fail_write("artifacts-index.md")
+    with pytest.raises(OSError):
+        star_artifact(thread, "A1", "when planning")
+    fail_write("artifacts-starred.md")
+    with pytest.raises(OSError):
+        retire(thread, "A1", "stale")
+    fail_write(fails)
+    with pytest.raises(OSError):
+        remove_row(thread, "A1")
+    # The row that counts is the last to go.
+    assert find_label(thread, "A1").place == "starred"
+    assert len(remove_row(thread, "A1").entries) == 1
+    for name in ("index", "starred", "retired"):
+        assert "| A1 |" not in (folder / f"artifacts-{name}.md").read_text()
+
+
+def test_removing_a_label_that_two_entries_share(thread, seed):
+    seed("decisions-index.md", Row("D1", "One", "./decisions/a.md", state="locked"))
+    seed("decisions-retired.md", Row("D1", "Two", "./decisions/b.md", state="withdrawn"))
+    done = remove_row(thread, "D1")
+    assert [(e.place, e.row.title) for e in done.entries] == [("live", "One"), ("retired", "Two")]
+
+
+def test_removing_a_row_that_is_not_there(thread, refused):
+    log_decision(thread, "Use mddb", "x", text="x\n")
+    with refused("NO_SUCH_ENTRY"):
+        remove_row(thread, "D9")
