@@ -5,7 +5,8 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
-from mddb import Documents
+from mddb import Code as StorageCode
+from mddb import Documents, Refused
 
 from ai_workspace.threads.v3.indexes import KindIndexes
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
@@ -43,6 +44,23 @@ def _key(root: str, link: str) -> str:
     return f"{root}/{link.removeprefix('./')}"
 
 
+def _is_entry_file(docs: Documents, key: str, kind: str) -> bool:
+    """Whether what is at the key can be the file of a row of this kind.
+
+    An artifact may be a folder with a document in it. A todo and a decision are
+    documents.
+    """
+    if kind == "artifacts":
+        return exists(docs, key)
+    try:
+        docs.read(key)
+    except Refused as refused:
+        if refused.code != StorageCode.NOT_FOUND:
+            raise
+        return False
+    return True
+
+
 def _free_link(
     docs: Documents, root: str, indexes: KindIndexes, path: str, *, new: bool
 ) -> str:
@@ -53,10 +71,12 @@ def _free_link(
         raise ThreadRefused(Code.WRONG_FOLDER, path=path, folder=indexes.kind)
     # Only for the refusal. The name of a file may end in a space, so it isn't stripped.
     checked("link", link)
-    there = exists(docs, _key(root, link))
-    if new and there:
-        raise ThreadRefused(Code.EXISTS, path=link)
-    if not new and not there:
+    key = _key(root, link)
+    # A new file can't take the place of anything, a folder included.
+    if new:
+        if exists(docs, key):
+            raise ThreadRefused(Code.EXISTS, path=link)
+    elif not _is_entry_file(docs, key, indexes.kind):
         raise ThreadRefused(Code.MISSING, path=link)
     if entry := indexes.at(link):
         raise ThreadRefused(

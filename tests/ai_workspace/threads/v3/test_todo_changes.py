@@ -7,7 +7,8 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from ai_workspace.threads.v3.adding import slugify
+from ai_workspace.threads.v3.adding import existing, slugify
+from ai_workspace.threads.v3.indexes import changing_kind
 from ai_workspace.threads.v3.readme import with_todos
 from ai_workspace.threads.v3.table import Row, files_of, parse
 from ai_workspace.threads.v3.thread import Thread
@@ -100,6 +101,8 @@ def test_an_existing_file_gets_a_row_and_is_left_alone(thread, put, folder, writ
         ({"link": "./artifacts/a.md"}, "WRONG_FOLDER"),
         ({"link": "./todos"}, "WRONG_FOLDER"),
         ({"link": "./todos/none.md"}, "MISSING"),
+        ({"link": "./todos/sub"}, "MISSING"),
+        ({"link": "./todos/sub", "text": "x"}, "EXISTS"),
         ({"link": "../a.md"}, "OUTSIDE_THREAD"),
         ({"link": "./todos/a\nb.md"}, "UNREPRESENTABLE"),
         ({"link": "./todos/a.md", "text": "x"}, "EXISTS"),
@@ -120,6 +123,7 @@ def test_a_refused_todo_changes_nothing(thread, put, seed, refused, arguments, c
     put("todos/a.md", "# A\n")
     put("todos/used.md", "# Used\n")
     put("artifacts/a.md", "# A\n")
+    put("todos/sub/notes.md", "# Notes\n")
     seed(
         "todos-index.md",
         Row("T1", "Used", "./todos/used.md", state="backlog"),
@@ -127,6 +131,22 @@ def test_a_refused_todo_changes_nothing(thread, put, seed, refused, arguments, c
     )
     with refused(code):
         add_todo(thread, **{"title": "New", **arguments})
+
+
+def test_only_an_artifact_may_be_a_folder(thread, put, refused):
+    for kind in ("todos", "decisions", "artifacts"):
+        put(f"{kind}/sub/notes.md", "# Notes\n")
+    for kind in ("todos", "decisions"):
+        with changing_kind(thread, kind) as (docs, indexes), refused("MISSING"):
+            existing(docs, thread.root, indexes, f"{kind}/sub")
+    with changing_kind(thread, "artifacts") as (docs, indexes):
+        link = existing(docs, thread.root, indexes, "artifacts/sub")
+    assert link == "./artifacts/sub"
+
+
+def test_a_binary_file_can_be_a_todo(thread, put):
+    link = put("todos/scan.pdf", b"%PDF\0")
+    assert add_todo(thread, "Scan", link=link).entries[0].row.link == "./todos/scan.pdf"
 
 
 def test_what_a_refusal_says(thread, put, seed, refused):
