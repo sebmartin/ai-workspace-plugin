@@ -17,6 +17,10 @@ sys.path.insert(0, str(REPO / "lib"))
 
 _SCHEMA_MODULE = re.compile(r"^_?v\d+$")
 
+# Schemas whose directory exists before they are registered. The agent tools
+# work registers schema 3 and removes this.
+_BEING_BUILT = {3}
+
 
 def test_tool_surface_names_no_schema_version():
     """No tool reaches for a schema directly; they all go through the API.
@@ -70,10 +74,11 @@ def test_every_schema_directory_is_registered():
         int(d.name[1:]) for d in threads_dir.iterdir()
         if d.is_dir() and re.fullmatch(r"v\d+", d.name)
     }
-    assert on_disk == set(schema.SCHEMAS), (
+    assert on_disk - _BEING_BUILT == set(schema.SCHEMAS), (
         f"directories {sorted(on_disk)} but SCHEMAS registers "
         f"{sorted(schema.SCHEMAS)}"
     )
+    assert not _BEING_BUILT & set(schema.SCHEMAS), "a registered schema is not being built"
 
 
 def test_every_module_in_a_schema_is_reachable_from_its_surface():
@@ -614,7 +619,12 @@ def test_every_schema_provides_the_reads_resume_relies_on():
         assert {"links", "about"} <= set(module.__all__), f"schema {version}"
 
 
-_OUTSIDE_THE_THREAD = ("ai_workspace.workspace", "ai_workspace.config")
+_OUTSIDE_THE_THREAD = (
+    "ai_workspace.workspace",
+    "ai_workspace.config",
+    "ai_workspace.catalog",
+    "ai_workspace.linking",
+)
 
 
 def test_no_schema_module_reaches_outside_its_own_thread():
@@ -622,7 +632,7 @@ def test_no_schema_module_reaches_outside_its_own_thread():
     import ast
 
     problems = []
-    for version in ("v1", "v2"):
+    for version in ("v1", "v2", "v3"):
         for path in sorted((_threads_pkg() / version).rglob("*.py")):
             rel = path.relative_to(REPO)
             for node in ast.walk(ast.parse(path.read_text())):
@@ -678,4 +688,60 @@ def test_mddb_imports_nothing_from_the_plugin():
                 for name in names
                 if name.split(".")[0] not in allowed
             ]
+    assert not offenders, "\n  ".join(["", *offenders])
+
+
+def test_v3_stands_alone_and_opens_no_file():
+    """v3 reaches a thread only through the storage it is given.
+
+    It shares no code with v1 or v2, so that they can be deleted whole.
+    """
+    import ast
+
+    modules = sorted((_threads_pkg() / "v3").rglob("*.py"))
+    assert modules, "no modules found under threads/v3"
+
+    file_modules = {"os", "io", "shutil", "tempfile", "glob", "fileinput"}
+    offenders = []
+    for path in modules:
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            problems = []
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                if isinstance(node, ast.Import):
+                    modules_named = [a.name for a in node.names]
+                    names = modules_named
+                else:
+                    modules_named = [node.module or ""]
+                    names = [f"{node.module}.{a.name}" for a in node.names]
+                    if node.level:
+                        problems.append("uses a relative import")
+                        modules_named = names = []
+                for name in modules_named:
+                    top = name.split(".")[0]
+                    ours = f"{name}.".startswith("ai_workspace.threads.v3.")
+                    if not (ours or top == "mddb" or top in sys.stdlib_module_names):
+                        problems.append(f"imports {name}")
+                    elif top in file_modules:
+                        problems.append(f"imports {name}, which reaches files")
+                for name in names:
+                    if name.split(".")[0] == "pathlib" and name != "pathlib.PurePosixPath":
+                        problems.append(f"imports {name}; only PurePosixPath is allowed")
+                    if name == "mddb.local" or name.startswith("mddb.local."):
+                        problems.append(f"imports {name}")
+                    if name.split(".")[-1] == "LocalFiles":
+                        problems.append(f"imports {name}")
+            elif isinstance(node, ast.Attribute) and (
+                node.attr == "LocalFiles"
+                or (node.attr == "local" and isinstance(node.value, ast.Name)
+                    and node.value.id == "mddb")
+            ):
+                problems.append(f"reads .{node.attr}")
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "open"
+            ):
+                problems.append("calls open")
+            where = f"{path.relative_to(REPO)}:{getattr(node, 'lineno', 0)}"
+            offenders += [f"{where} {p}" for p in problems]
     assert not offenders, "\n  ".join(["", *offenders])
