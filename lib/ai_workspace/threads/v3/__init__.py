@@ -1,5 +1,11 @@
 """Schema 3: indexes are tables. No tool uses this yet."""
 
+from ai_workspace.threads.v3.artifacts import (
+    change_artifact,
+    list_artifact,
+    star_artifact,
+    unstar_artifact,
+)
 from ai_workspace.threads.v3.decisions import change_decision, log_decision
 from ai_workspace.threads.v3.entries import find_label, find_path, list_entries
 from ai_workspace.threads.v3.indexes import Changed, Entry
@@ -15,12 +21,16 @@ __all__ = [
     "Row",
     "ThreadRefused",
     "add_todo",
+    "change_artifact",
     "change_decision",
     "create",
     "find_label",
     "find_path",
+    "list_artifact",
     "list_entries",
     "log_decision",
     "order_todos",
     "set_todo_state",
+    "star_artifact",
+    "unstar_artifact",
 ]
