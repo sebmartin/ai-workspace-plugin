@@ -79,13 +79,19 @@ def _split_at(link: str, path: str) -> tuple[str, str] | None:
     return head, "".join(f"/{part}" for part in parts[depth:])
 
 
-def _listed(docs: Documents, thread: Thread, path: str) -> bool:
-    """Whether the thread holds a file at or under `path`, spelled exactly so."""
+def _seen_at(docs: Documents, thread: Thread, path: str) -> list[tuple[str, float | None, str]]:
+    """The name, time and version of each document at or under `path`.
+
+    Unlike a walk from above, this sees a path that starts with a dot, is under
+    `node_modules` or goes through a symlink.
+    """
     key = thread.key(path)
-    return any(
-        found.key == key or found.key.startswith(f"{key}/")
-        for found in docs.glob("**", thread.root)
-    )
+    if not exists(docs, key):
+        return []
+    return [
+        (found.key.removeprefix(key), found.modified, docs.read(found.key).version)
+        for found in docs.glob("**", key)
+    ]
 
 
 def _rest_after(docs: Documents, thread: Thread, link: str, source: str) -> str | None:
@@ -96,10 +102,8 @@ def _rest_after(docs: Documents, thread: Thread, link: str, source: str) -> str 
     head, rest = split
     if head == source:
         return rest
-    # Another spelling. A disk that takes both for one file lists only one of them.
-    same = exists(docs, thread.key(head)) and not (
-        _listed(docs, thread, head) and _listed(docs, thread, source)
-    )
+    # Another spelling. A disk that takes both for one file finds the same there.
+    same = _seen_at(docs, thread, head) == _seen_at(docs, thread, source)
     return rest if same else None
 
 

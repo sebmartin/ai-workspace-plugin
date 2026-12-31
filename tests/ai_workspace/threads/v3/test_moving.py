@@ -242,6 +242,26 @@ def test_names_that_differ_in_case_are_different_files_where_the_disk_says_so(
     assert move(thread, "artifacts/site", "artifacts/web") == Changed()
 
 
+@pytest.mark.parametrize(
+    ("row", "path"),
+    [
+        ("artifacts/.Notes.md", "artifacts/.notes.md"),
+        ("artifacts/node_modules/A.md", "artifacts/node_modules/a.md"),
+        ("artifacts/.Site/a.md", "artifacts/.site"),
+    ],
+)
+def test_names_that_differ_in_case_stay_apart_where_a_listing_skips_them(
+    thread, folder, put, seed, row, path
+):
+    moved = put(f"{path}/a.md" if path.endswith("site") else path, "# Moved\n")
+    put(row, "# Kept\n")
+    if (folder / moved).read_text() == "# Kept\n":
+        pytest.skip("this disk does not tell the two apart")
+    seed("artifacts-index.md", artifact("A1", row))
+    assert move(thread, path, "artifacts/x") == Changed()
+    assert find_label(thread, "A1").row.link == f"./{row}"
+
+
 def _as_listed(path: Path) -> Path:
     """`path` with each name spelled as its folder lists it."""
     real = Path(path.anchor)
