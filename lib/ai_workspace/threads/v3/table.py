@@ -103,6 +103,8 @@ _FIELDS = {
 _DASHES = re.compile(r":?-+:?")
 _FILE_LINK_UNSAFE = re.compile(r"[ \t()|%#?\\]")
 _URL_UNSAFE = re.compile(r"[ ()|]")
+# Markdown reads these at the end of a link as a tooltip.
+_TOOLTIP = re.compile(r"""[ \t](?:".*"|'.*'|\(.*\))$""")
 
 
 def is_url(link: str) -> bool:
@@ -160,6 +162,27 @@ def _header(file: IndexFile, header: str, below: str) -> tuple[str, ...] | None:
     return tuple(columns)
 
 
+def _moves_when_encoded(written: str) -> bool:
+    """Whether encoding a hand-typed link would make it lead somewhere else.
+
+    Spaces and parentheses in an address or a file name can be encoded without
+    harm. The rest of what Markdown allows after a destination can't.
+    """
+    if written != written.strip() or _TOOLTIP.search(written):
+        return True
+    # Parentheses that aren't in pairs mean the link ended before the cell did.
+    depth = 0
+    for character in written:
+        depth += {"(": 1, ")": -1}.get(character, 0)
+        if depth < 0:
+            return True
+    if depth:
+        return True
+    # A fragment or a query of a file link, and a Markdown escape.
+    meaningful = r"\\[()]" if is_url(written) else r"[#?\\]"
+    return re.search(meaningful, written) is not None
+
+
 def _row(file: IndexFile, columns: tuple[str, ...], line: str) -> Row | None:
     """The entry a line holds, or None if it can't be read whole."""
     cells = _cells(line)
@@ -189,11 +212,7 @@ def _row(file: IndexFile, columns: tuple[str, ...], line: str) -> Row | None:
     if not linked.startswith("[") or not linked.endswith(")") or cut < 0:
         return None
     written = linked[cut + 2 : -1]
-    # What would be encoded on writing is never in a written link, apart from the
-    # % of an escape. Here it is hand-written text, such as a tooltip or a
-    # fragment, and encoding it would make the link lead somewhere else.
-    unsafe = _URL_UNSAFE if is_url(written) else _FILE_LINK_UNSAFE
-    if unsafe.search(written.replace("%", "")):
+    if _moves_when_encoded(written):
         return None
     try:
         link = decode_link(written)

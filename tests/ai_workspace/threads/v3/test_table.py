@@ -165,9 +165,28 @@ GOOD = "| T1 | next | [a](./todos/a.md) | 2026-12-20 |\n"
     (HEAD + "| T1 | next | [a](https://x.org)(old) | x |\n", [3]),
     (HEAD + "| T1 | next | [a](./todos/a.md#part) | x |\n", [3]),        # a fragment
     (HEAD + "| T1 | next | [a](./todos/a.md?raw) | x |\n", [3]),
+    (HEAD + "| T1 | next | [a](./todos/a.md 'tip') | x |\n", [3]),
+    (HEAD + "| T1 | next | [a](./todos/a.md (tip)) | x |\n", [3]),
+    (HEAD + "| T1 | next | [a](./todos/a.md ) | x |\n", [3]),            # a space at the end
+    (HEAD + "| T1 | next | [a](./todos/a(.md) | x |\n", [3]),            # not in pairs
+    (HEAD + "| T1 | next | [a](./todos/a\\_b.md) | x |\n", [3]),          # a Markdown escape
+    (HEAD + "| T1 | next | [a](https://x.org/a_\\(b\\)) | x |\n", [3]),
 ])
 def test_a_table_that_cannot_be_kept_is_refused(text, lines):
     assert bad_lines(TODOS, text) == lines
+
+
+@pytest.mark.parametrize(("typed", "written"), [
+    ("https://en.wikipedia.org/wiki/Foo_(bar)", "https://en.wikipedia.org/wiki/Foo_%28bar%29"),
+    ("https://x.org/my page", "https://x.org/my%20page"),
+    ("./todos/a(1).md", "./todos/a%281%29.md"),
+    ("./todos/my notes (old).md", "./todos/my%20notes%20%28old%29.md"),
+    ("./todos/the 'new' one.md", "./todos/the%20'new'%20one.md"),
+])
+def test_a_typed_link_that_encoding_leaves_in_place_is_accepted(typed, written):
+    table = parse(TODOS, HEAD + f"| T1 | next | [a]({typed}) | x |\n")
+    assert table.rows[0].link == typed
+    assert render(TODOS, table) == HEAD + f"| T1 | next | [a]({written}) | x |\n"
 
 
 def test_a_url_keeps_its_query_and_fragment():
