@@ -72,6 +72,16 @@ def test_every_file_reads_back_the_same(file, name):
     assert parse(file, render(file, table)) == table
 
 
+@pytest.mark.parametrize("end", ["\u00a0", "\u3000", "\x1f", " \u00a0", "\u00a0 "])
+@pytest.mark.parametrize("file", INDEX_FILES, ids=[f.name for f in INDEX_FILES])
+def test_a_name_ending_in_what_strip_removes_reads_back(file, end):
+    states = {"live": LIVE_STATES, "starred": LIVE_STATES, "retired": RETIRED_STATES}[file.place]
+    row = Row(label=f"{PREFIXES[file.kind]}7", title="T", link=f"./{file.kind}/Plan{end}",
+              state=(states[file.kind] or ("",))[0])
+    table = Table(file.columns, (row,))
+    assert parse(file, render(file, table)) == table
+
+
 def test_only_what_would_break_a_link_is_encoded():
     assert encode_link("./a b(1)|50%#?é.md") == "./a%20b%281%29%7C50%25%23%3Fé.md"
     assert encode_link("./a\tb\\c.md") == "./a%09b%5Cc.md"

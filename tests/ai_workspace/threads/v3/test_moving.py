@@ -313,3 +313,12 @@ def test_the_threads_own_files_are_safe_on_a_disk_that_ignores_case(
     put("memory.md", "Notes\n")
     with refused("NOT_MOVABLE"):
         move(thread, path, "artifacts/x.md")
+
+
+@pytest.mark.parametrize("end", [" ", "\u00a0", "\x1f"])
+def test_a_new_name_that_ends_in_a_space_is_kept_in_the_row(thread, folder, put, end):
+    add_todo(thread, "A", link=put("todos/a.md", "# A\n"), state="next")
+    [entry] = move(thread, "todos/a.md", f"todos/a{end}").entries
+    assert entry.row.link == f"./todos/a{end}"
+    assert (folder / f"todos/a{end}").exists()
+    assert find_label(thread, "T1") == entry

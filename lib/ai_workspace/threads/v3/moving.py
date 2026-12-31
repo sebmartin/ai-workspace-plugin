@@ -161,7 +161,9 @@ def move(thread: Thread, path: str, to: str) -> Changed:
                             raise ThreadRefused(
                                 Code.WRONG_FOLDER, path=target, folder=indexes.kind
                             )
-                        row = replace(row, link=checked("link", link))
+                        # Only for the refusal. A name may end in a space.
+                        checked("link", link)
+                        row = replace(row, link=link)
                         entries.append(Entry(indexes.kind, file.place, row))
                         changed = True
                     after.append(row)

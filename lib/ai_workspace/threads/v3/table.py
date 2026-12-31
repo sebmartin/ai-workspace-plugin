@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
 
@@ -114,7 +114,11 @@ def is_url(link: str) -> bool:
 def encode_link(link: str) -> str:
     """The link as it is written in a cell, with what would break it encoded."""
     unsafe = _URL_UNSAFE if is_url(link) else _FILE_LINK_UNSAFE
-    return unsafe.sub(lambda found: f"%{ord(found[0]):02X}", link)
+    # A file name may end in what `strip` removes, such as a no-break space, and
+    # a link that does so as written is refused.
+    end = len(link.rstrip())
+    body = unsafe.sub(lambda found: f"%{ord(found[0]):02X}", link[:end])
+    return body + quote(link[end:], safe="")
 
 
 def decode_link(cell: str) -> str:
