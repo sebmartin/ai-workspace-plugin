@@ -36,10 +36,19 @@ def _read_when(value: str) -> str:
 
 
 def _entry(indexes: KindIndexes, label: str) -> Entry:
-    """The entry of a label that isn't retired. The live row counts over a retired one."""
+    """The entry of a label that isn't retired. A starred or live row counts over a retired one."""
     entry = indexes.find(label)
     if entry.place == "retired":
         raise ThreadRefused(Code.NO_SUCH_ENTRY, label=label)
+    # Refused here because `find` returns the starred row first, so a change
+    # would replace that row with itself and delete the live row of another link.
+    links: list[str] = []
+    for place in ("starred", "live"):
+        for row in indexes.rows(place):
+            if row.label == label and row.link not in links:
+                links.append(row.link)
+    if len(links) > 1:
+        raise ThreadRefused(Code.LABEL_CONFLICT, label=label, links=tuple(links))
     return entry
 
 

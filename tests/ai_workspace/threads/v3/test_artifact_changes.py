@@ -230,3 +230,26 @@ def test_a_retired_artifact_is_no_such_entry_for_every_change(thread, folder, pu
         unstar_artifact(thread, "A1")
     with refused("NO_SUCH_ENTRY"):
         change_artifact(thread, "A1", description="New.")
+
+
+def test_a_label_held_by_two_artifacts_is_refused_and_loses_no_row(thread, folder, put, refused):
+    put("artifacts/x.md", "x\n")
+    put("artifacts/y.md", "y\n")
+    list_artifact(thread, "artifacts/x.md", "X")
+    star_artifact(thread, "A1", "when x")
+    list_artifact(thread, "artifacts/y.md", "Y")
+    # Two clones each listed an artifact, so the label A1 is in both files.
+    index = folder / "artifacts-index.md"
+    index.write_text(index.read_text().replace("A2", "A1"))
+    starred_before = (folder / "artifacts-starred.md").read_text()
+    index_before = index.read_text()
+
+    with refused("LABEL_CONFLICT"):
+        star_artifact(thread, "A1", "new")
+    with refused("LABEL_CONFLICT"):
+        unstar_artifact(thread, "A1")
+    with refused("LABEL_CONFLICT"):
+        change_artifact(thread, "A1", description="changed")
+
+    assert (folder / "artifacts-starred.md").read_text() == starred_before
+    assert index.read_text() == index_before
