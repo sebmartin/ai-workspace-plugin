@@ -55,10 +55,15 @@ ai-workspace-plugin/                # Plugin repository
 │   ├── config.py                   # the user-global config.json
 │   ├── plugin.py                   # plugin root, templates, get_skill_file
 │   ├── text.py                     # frontmatter and YAML helpers
+│   ├── catalog.py                  # create, list, archive and restore threads;
+│   │                               # for schema 3, not used by the tools yet
+│   ├── linking.py                  # link and unlink two threads;
+│   │                               # for schema 3, not used by the tools yet
 │   └── threads/                    # the thread concept
 │       ├── __init__.py             # the API: one function per operation
 │       ├── schema.py               # schema -> module, and the two counters
-│       └── v1/                     # schema 1: the README is the thread
+│       ├── v1/                     # schema 1: the README is the thread
+│       └── v3/                     # schema 3, being built: no tool uses it yet
 ├── lib/mddb/                       # storage: named documents, read, written and locked. Not used
 │                                   # by the tools yet; imports nothing from ai_workspace
 ├── templates/
@@ -66,7 +71,8 @@ ai-workspace-plugin/                # Plugin repository
 │   ├── CLAUDE.md.template          # One-line "@AGENTS.md" import for Claude
 │   ├── settings.json.template      # Claude-only permission allowlist
 │   ├── thread-session-template.md
-│   └── decision-template.md
+│   ├── decision-template.md
+│   └── v3/                         # templates of schema 3, not used by the tools yet
 ├── scripts/
 │   ├── sync-codex-agents.py        # Regenerates .codex-plugin/agents/*.toml from agents/*.md
 │   └── privacy_check_regression.py # Runs the privacy checker over the regression cases
@@ -168,9 +174,11 @@ from ai_workspace.threads.v1 import resume       # unchanged from v1
 from ai_workspace.threads.v2.thread import save_session  # new or changed in v2
 ```
 
-Import only from the schema directly below. v3 names v2, never v1, even for a
-function whose body is v1's. That keeps retiring a schema to one hop: move what
+Import only from the schema directly below. A v5 would name v4, never v3, even for a
+function whose body is v3's. That keeps retiring a schema to one hop: move what
 its successor still uses into that successor, and nothing above it changes.
+`v3` is the exception: it shares no code with `v1` or `v2`, so that `v2` can be
+deleted whole.
 
 A package is a **concept**, not a version axis. `threads/` owns everything about
 threads, including the parts that are not versioned. Two separate questions:
