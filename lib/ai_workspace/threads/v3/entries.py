@@ -1,7 +1,7 @@
 """Looking up the entries of a thread, and changing their rows.
 
-Nothing is locked for a lookup. A change holds what `changing_kind` does, and
-changes the row that counts. `remove_row` takes the label out of every index.
+Nothing is locked to list or find entries. A change holds what `changing_kind`
+does, and changes the row that counts. `remove_row` takes the label out of every index.
 """
 
 from collections.abc import Sequence
@@ -139,10 +139,13 @@ def copy_title(thread: Thread, path: str) -> Changed:
     if found.title is None and not found.problem:
         return Changed()
     entry = None
+    [live] = [file.name for file in files_of(kind) if file.place == "live"]
     try:
-        # Without a lock first, since `changing_kind` refuses a damaged README
-        # even if there turns out to be nothing to write.
-        entry = KindIndexes(thread.storage, thread.root, kind).at(link)
+        # Looked up first without the README, since `changing_kind` refuses a
+        # damaged one even if there turns out to be nothing to write. The live
+        # index is held, so that no row moves between the reads of the files.
+        with thread.changing(live) as docs:
+            entry = KindIndexes(docs, thread.root, kind).at(link)
         if entry is None:
             return Changed()
         if found.problem:
@@ -187,7 +190,8 @@ def point_at(thread: Thread, label: str, path: str) -> Changed:
             # An earlier call may have stopped before the README.
             indexes.write_readme()
             return Changed(entries=(entry,))
-        link = existing(docs, thread.root, indexes, path)
+        # Its copies may be at the new path, if an earlier call stopped partway.
+        link = existing(docs, thread.root, indexes, path, copy_of=entry.row)
         places: list[Place] = []
         for file in files_of(indexes.kind):
             rows = indexes.rows(file.place)
@@ -200,7 +204,7 @@ def point_at(thread: Thread, label: str, path: str) -> Changed:
                 indexes.set_rows(file.place, pointed)
                 places.append(file.place)
         # The file that counts is written last, so that a call which stops
-        # partway is not taken for done when it is repeated.
+        # partway is not taken for done, and repeating it finishes it.
         _rewrite(indexes, *reversed(places))
     row = replace(entry.row, link=link)
     return Changed(entries=(Entry(entry.kind, entry.place, row),))

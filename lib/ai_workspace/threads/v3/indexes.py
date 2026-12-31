@@ -131,9 +131,21 @@ class KindIndexes:
                 return entry
         raise ThreadRefused(Code.NO_SUCH_ENTRY, label=label)
 
-    def at(self, link: str) -> Entry | None:
-        """The entry with a row for `link`, in any of the files."""
-        return next((entry for entry in self._all() if entry.row.link == link), None)
+    def at(self, link: str, *, copy_of: Row | None = None) -> Entry | None:
+        """The entry with a row for `link`, in any of the files.
+
+        Rows with the label and title of `copy_of` are copies of that entry, and
+        are passed over.
+        """
+        own = (copy_of.label, copy_of.title) if copy_of else None
+        return next(
+            (
+                entry
+                for entry in self._all()
+                if entry.row.link == link and (entry.row.label, entry.row.title) != own
+            ),
+            None,
+        )
 
     def next_label(self) -> str:
         highest = max((int(entry.row.label[1:]) for entry in self._all()), default=0)

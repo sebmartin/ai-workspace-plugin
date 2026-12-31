@@ -1,5 +1,7 @@
 """Renaming entries, copying titles, pointing rows at files and removing rows."""
 
+import threading
+
 import pytest
 from ai_workspace.threads.v3 import (
     Changed,
@@ -449,3 +451,51 @@ def test_a_rename_that_meets_a_write_of_the_file(thread, folder, put, monkeypatc
     assert info.value.code == "STALE"
     assert find_label(thread, "T1").row.title == "Old"
     assert (folder / "todos/a.md").read_text() == titled("title: Old") + "More.\n"
+
+
+def test_a_title_is_copied_to_a_row_that_is_being_starred(thread, put, monkeypatch):
+    """A lookup that reads the indexes in turn must not let the row move meanwhile."""
+    link = put("artifacts/a.md", titled("title: Old"))
+    list_artifact(thread, link, "Old")
+    put(link, titled("title: New"))
+    star = threading.Thread(target=star_artifact, args=(thread, "A1", "when planning"))
+    original = _Commands.read
+
+    def starred_between_the_reads(docs, key, *args, **kwargs):
+        # The starred file has been read by now, and the live one not yet.
+        if key.endswith("artifacts-index.md") and star.ident is None:
+            star.start()
+            star.join(0.5)  # it can't finish while the lookup holds the live index
+        return original(docs, key, *args, **kwargs)
+
+    monkeypatch.setattr(_Commands, "read", starred_between_the_reads)
+    done = copy_title(thread, link)
+    star.join()
+    assert [entry.row.title for entry in done.entries] == ["New"]
+    entry = find_label(thread, "A1")
+    assert (entry.place, entry.row.title) == ("starred", "New")
+
+
+def test_repeating_a_point_that_stopped_partway_finishes_it(thread, folder, put, fail_write):
+    list_artifact(thread, put("artifacts/a.md", "x\n"), "Plan")
+    fail_write("artifacts-index.md")
+    with pytest.raises(OSError):
+        retire(thread, "A1", "stale")
+    (folder / "artifacts/a.md").rename(folder / "artifacts/b.md")
+    fail_write("artifacts-index.md")
+    with pytest.raises(OSError):
+        point_at(thread, "A1", "artifacts/b.md")
+    [entry] = point_at(thread, "A1", "artifacts/b.md").entries
+    assert entry.row.link == "./artifacts/b.md"
+    for name in ("index", "retired"):
+        assert "./artifacts/a.md" not in (folder / f"artifacts-{name}.md").read_text()
+
+
+def test_pointing_at_the_file_of_another_entry_with_the_same_label(
+    thread, put, seed, refused
+):
+    seed("decisions-index.md", Row("D1", "One", put("decisions/a.md", "x\n"), state="locked"))
+    link = put("decisions/b.md", "x\n")
+    seed("decisions-retired.md", Row("D1", "Two", link, state="withdrawn"))
+    with refused("ALREADY_INDEXED"):
+        point_at(thread, "D1", link)

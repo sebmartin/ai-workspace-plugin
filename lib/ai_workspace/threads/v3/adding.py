@@ -10,7 +10,7 @@ from mddb import Documents, Refused
 
 from ai_workspace.threads.v3.indexes import KindIndexes
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
-from ai_workspace.threads.v3.table import checked, encode_link, is_url
+from ai_workspace.threads.v3.table import Row, checked, encode_link, is_url
 from ai_workspace.threads.v3.thread import exists, inside, text_of
 from ai_workspace.threads.v3.titles import title_in
 
@@ -62,9 +62,18 @@ def _is_entry_file(docs: Documents, key: str, kind: str) -> bool:
 
 
 def _free_link(
-    docs: Documents, root: str, indexes: KindIndexes, path: str, *, new: bool
+    docs: Documents,
+    root: str,
+    indexes: KindIndexes,
+    path: str,
+    *,
+    new: bool,
+    copy_of: Row | None = None,
 ) -> str:
-    """The link of a path that can get a row. `new` says the file is yet to be written."""
+    """The link of a path that can get a row. `new` says the file is yet to be written.
+
+    The copies of `copy_of` don't count as rows that already have the path.
+    """
     link = inside(path)
     # The folder of each kind has the kind's name.
     if not link.startswith(f"./{indexes.kind}/"):
@@ -78,16 +87,26 @@ def _free_link(
             raise ThreadRefused(Code.EXISTS, path=link)
     elif not _is_entry_file(docs, key, indexes.kind):
         raise ThreadRefused(Code.MISSING, path=link)
-    if entry := indexes.at(link):
+    if entry := indexes.at(link, copy_of=copy_of):
         raise ThreadRefused(
             Code.ALREADY_INDEXED, label=entry.row.label, title=entry.row.title, path=link
         )
     return link
 
 
-def existing(docs: Documents, root: str, indexes: KindIndexes, path: str) -> str:
-    """The checked link of a file that exists and can get a row."""
-    return _free_link(docs, root, indexes, path, new=False)
+def existing(
+    docs: Documents,
+    root: str,
+    indexes: KindIndexes,
+    path: str,
+    *,
+    copy_of: Row | None = None,
+) -> str:
+    """The checked link of a file that exists and can get a row.
+
+    `copy_of` is a row that is being pointed at the file.
+    """
+    return _free_link(docs, root, indexes, path, new=False, copy_of=copy_of)
 
 
 def _new_link(
