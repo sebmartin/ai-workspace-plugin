@@ -221,3 +221,13 @@ def test_a_missing_readme(thread, folder, refused):
 def test_it_writes_nothing(rich_thread, writes):
     resume(rich_thread)
     assert writes == []
+
+
+def test_a_session_that_is_not_text_is_said_to_be_left_out(thread, put):
+    note = "(not text, so it isn't shown; worth fixing)"
+    line = "- [20260101-s](./sessions/20260101-s.md)"
+    put("sessions/20260101-s.md", b"---\nsummary: s\n---\n\ncaf\xe9\n")
+    assert resume(thread).endswith(f"{line}\n\n{note}\n")
+
+    session(put, "20260102-big.md", body="x" * 20_000)
+    assert f"{line}\n  {note}\n" in resume(thread)

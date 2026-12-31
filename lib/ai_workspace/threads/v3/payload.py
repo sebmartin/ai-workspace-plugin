@@ -45,6 +45,7 @@ SIZE_NOTICE = 54_000
 CHARS_PER_TOKEN = 3.5
 
 _NO_SUMMARY = "(frontmatter is not valid YAML, so no summary; worth fixing)"
+_NOT_TEXT = "(not text, so it isn't shown; worth fixing)"
 # The time in a session file name, right after its date.
 _TIME_IN_NAME = re.compile(r"-([01]\d|2[0-3])([0-5]\d)(?!\d)")
 _HEADING = re.compile(r"#{1,6}\s")
@@ -194,7 +195,11 @@ def _below(thread: Thread, folder: str, pattern: str) -> list[str]:
 
 
 def _session(thread: Thread, name: str) -> _Session:
-    text = text_of(thread.storage, thread.key(f"sessions/{name}")) or ""
+    link, file_title = f"./sessions/{name}", name.removesuffix(".md")
+    text = text_of(thread.storage, thread.key(f"sessions/{name}"))
+    if text is None:
+        # Said, so that the session doesn't pass for one that logged nothing.
+        return _Session(f"- {_linked(file_title, link)}", _NOT_TEXT, _NOT_TEXT)
     try:
         fields = frontmatter.load(text.encode())
         summary = str(fields.get("summary") or "")
@@ -203,17 +208,15 @@ def _session(thread: Thread, name: str) -> _Session:
     title = fields.get("title")
     if isinstance(title, list | dict):
         title = None
-    title = " ".join(str(title or "").split()) or name.removesuffix(".md")
-    return _Session(
-        f"- {_linked(title, f'./sessions/{name}')}", split_block(text)[1], summary
-    )
+    title = " ".join(str(title or "").split()) or file_title
+    return _Session(f"- {_linked(title, link)}", split_block(text)[1], summary)
 
 
 def _full(newest_first: Iterable[_Session]) -> Iterator[_Session]:
     """The sessions to show in full: the newest, then each older one while it fits.
 
     The first that doesn't fit ends the run, so the full ones are always a recent
-    stretch, and no session older than that one is read.
+    stretch, and this reads no session older than that one.
     """
     left = int(SESSION_BODY_BUDGET * CHARS_PER_TOKEN)
     for i, session in enumerate(newest_first):
