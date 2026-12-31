@@ -29,7 +29,7 @@ _HEADING_OR_RULE = re.compile(r"#{1,6}[ \t]|---[ \t]*$")
 _FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 
 
-def _unfenced(text: str) -> str:
+def unfenced(text: str) -> str:
     """`text` with every fenced code block blanked, so positions don't move.
 
     A fence that is never closed is read as ordinary text. Reading it as a block
@@ -54,7 +54,7 @@ def _spans(text: str, name: str) -> list[tuple[int, int, int]]:
     """`(start, body, end)` of every section called `name`."""
     heading = re.compile(rf"(?m)^##[ \t]+{re.escape(name)}[ \t]*$")
     spans = []
-    bare = _unfenced(text)
+    bare = unfenced(text)
     for found in heading.finditer(bare):
         after = _SECTION_END.search(bare, found.end())
         spans.append((found.start(), found.end(), after.start() if after else len(text)))
@@ -88,7 +88,7 @@ def _replaced(text: str, name: str, body: str) -> str:
     if span:
         start, _, end = span
     else:
-        footer = _INDEXES_LINE.search(_unfenced(text))
+        footer = _INDEXES_LINE.search(unfenced(text))
         start = end = footer.start() if footer else len(text)
         before = text[:start]
         # A blank line goes between the new heading and what is above it.
@@ -178,7 +178,7 @@ def checked_about(about: str) -> str:
         raise ThreadRefused(Code.ABOUT_TOO_LONG, limit=MAX_ABOUT_WORDS, words=words)
     lines = about.splitlines()
     # A fence left open could pair with one further down and hide what is between.
-    bare = _unfenced("\n".join(lines)).split("\n")
+    bare = unfenced("\n".join(lines)).split("\n")
     for line, outside in zip(lines, bare, strict=True):
         if _HEADING_OR_RULE.match(line) or _FENCE.match(outside):
             raise ThreadRefused(Code.ABOUT_UNREPRESENTABLE, line=line)
@@ -197,7 +197,7 @@ def with_last_session(text: str, day: date) -> str:
     as it is.
     """
     line = f"**Last Session**: {day.isoformat()}"
-    bare = _unfenced(text)
+    bare = unfenced(text)
     first = _FIRST_SECTION.search(bare)
     header_end = first.start() if first else len(text)
     if found := _LAST_SESSION.search(bare, 0, header_end):

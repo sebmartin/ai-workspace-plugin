@@ -16,10 +16,13 @@ from ai_workspace.threads.v3.entries import (
     remove_row,
     rename,
 )
+from ai_workspace.threads.v3.header import Link
 from ai_workspace.threads.v3.indexes import Changed, Entry
 from ai_workspace.threads.v3.layout import create
 from ai_workspace.threads.v3.lifecycle import bring_back, retire
 from ai_workspace.threads.v3.moving import move
+from ai_workspace.threads.v3.overview import about, links, set_about
+from ai_workspace.threads.v3.payload import resume
 from ai_workspace.threads.v3.refusal import Code, ThreadRefused
 from ai_workspace.threads.v3.sessions import Saved, save_session
 from ai_workspace.threads.v3.table import Row
@@ -29,9 +32,11 @@ __all__ = [
     "Changed",
     "Code",
     "Entry",
+    "Link",
     "Row",
     "Saved",
     "ThreadRefused",
+    "about",
     "add_todo",
     "bring_back",
     "change_artifact",
@@ -40,6 +45,7 @@ __all__ = [
     "create",
     "find_label",
     "find_path",
+    "links",
     "list_artifact",
     "list_entries",
     "log_decision",
@@ -48,8 +54,10 @@ __all__ = [
     "point_at",
     "remove_row",
     "rename",
+    "resume",
     "retire",
     "save_session",
+    "set_about",
     "set_todo_state",
     "star_artifact",
     "unstar_artifact",

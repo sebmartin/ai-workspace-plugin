@@ -29,7 +29,7 @@ from ai_workspace.threads.v3.titles import split_block
 _INDEX = "sessions-index.md"
 _FOLDER = "./sessions/"
 # The date a file name starts with, with or without dashes.
-_DATE_IN_NAME = re.compile(r"(\d{4})-?(\d{2})-?(\d{2})")
+DATE_IN_NAME = re.compile(r"(\d{4})-?(\d{2})-?(\d{2})")
 
 
 @dataclass(frozen=True)
@@ -63,9 +63,9 @@ def _document(docs: Documents, key: str) -> Document | None:
         return None
 
 
-def _date_in(link: str) -> date | None:
+def date_in(link: str) -> date | None:
     """The date at the start of the name of a session file, if it has one."""
-    found = _DATE_IN_NAME.match(link.rsplit("/", 1)[-1])
+    found = DATE_IN_NAME.match(link.rsplit("/", 1)[-1])
     if not found:
         return None
     try:
@@ -166,13 +166,13 @@ def save_session(
             # The caller can't have read it, so it isn't replaced.
             raise Refused(StorageCode.BINARY)
         else:
-            block, lost = _updated_block(old.content, fields, _date_in(link))
+            block, lost = _updated_block(old.content, fields, date_in(link))
 
         entry = indexes.at(link)
         if entry:
             row = replace(entry.row, title=title)
         else:
-            added = (_date_in(link) or now.date()).isoformat()
+            added = (date_in(link) or now.date()).isoformat()
             row = Row(indexes.next_label(), title, link, added=added)
         indexes.put("live", row)
 
