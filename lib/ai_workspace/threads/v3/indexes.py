@@ -189,6 +189,15 @@ class KindIndexes:
             assert content is not None  # `readme_of` refuses a README that isn't text
             check_todos(content)
 
+    def readme_drops(self, label: str) -> bool:
+        """Whether rewriting the README would take out a line for this label."""
+        if self.kind != "todos":
+            return False
+        content = readme_of(self._docs, self._root).content
+        assert content is not None  # `readme_of` refuses a README that isn't text
+        line = f"\n- {label} ["
+        return content.count(line) > with_todos(content, self.rows("live")).count(line)
+
     def write_readme(self) -> None:
         """Rewrite the Todos section. Other kinds have no part of the README."""
         if self.kind != "todos":

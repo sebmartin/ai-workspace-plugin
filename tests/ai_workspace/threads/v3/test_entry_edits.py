@@ -4,6 +4,7 @@ import pytest
 from ai_workspace.threads.v3 import (
     Changed,
     add_todo,
+    bring_back,
     copy_title,
     find_label,
     list_artifact,
@@ -15,6 +16,8 @@ from ai_workspace.threads.v3 import (
     star_artifact,
 )
 from ai_workspace.threads.v3.table import Row
+from mddb import Refused
+from mddb.local import _Commands
 
 
 def titled(line: str) -> str:
@@ -306,3 +309,143 @@ def test_removing_a_row_that_is_not_there(thread, refused):
     log_decision(thread, "Use mddb", "x", text="x\n")
     with refused("NO_SUCH_ENTRY"):
         remove_row(thread, "D9")
+
+
+def damage_todos_heading(folder) -> None:
+    readme = folder / "README.md"
+    readme.write_text(readme.read_text().replace("## Todos", "## Tasks"))
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("todos/new.md", titled("title: New")),
+        ("todos/a.md", titled("title: Old")),
+        ("todos/a.md", "# No title\n"),
+    ],
+)
+def test_nothing_to_copy_is_not_refused_for_a_damaged_readme(
+    thread, folder, put, writes, path, text
+):
+    todo_file(thread, put, titled("title: Old"))
+    put(path, text)
+    damage_todos_heading(folder)
+    writes.clear()
+    assert copy_title(thread, path) == Changed()
+    assert writes == []
+
+
+@pytest.mark.parametrize(
+    ("line", "problem"),
+    [("title: New", "README_UNREADABLE"), ('title: "a|b"', "UNREPRESENTABLE")],
+)
+def test_a_damaged_readme_is_reported_after_a_write(
+    thread, folder, put, writes, line, problem
+):
+    put(todo_file(thread, put, titled("title: Old")), titled(line))
+    damage_todos_heading(folder)
+    writes.clear()
+    done = copy_title(thread, "todos/a.md")
+    assert done.title_problem == problem
+    assert [entry.row.title for entry in done.entries] == ["Old"]
+    assert writes == []
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [(titled("title: New"), "INDEX_UNREADABLE"), ("# No title\n", "")],
+)
+def test_a_damaged_index_is_reported_after_a_write(
+    thread, folder, put, writes, text, problem
+):
+    index = folder / "artifacts-retired.md"
+    index.write_text(index.read_text() + "a stray line\n")
+    link = put("artifacts/new.md", text)
+    writes.clear()
+    assert copy_title(thread, link) == Changed(title_problem=problem)
+    assert writes == []
+
+
+def listed(folder) -> str:
+    return (folder / "README.md").read_text()
+
+
+@pytest.mark.parametrize("operation", ["point", "copy"])
+def test_a_repeated_call_finishes_the_readme(thread, folder, put, fail_write, operation):
+    todo_file(thread, put, titled("title: Old"))
+    if operation == "point":
+        put("todos/b.md", "x\n")
+        line = "- T1 [Old](./todos/b.md)"
+
+        def call():
+            return point_at(thread, "T1", "todos/b.md")
+
+    else:
+        put("todos/a.md", titled("title: New"))
+        line = "- T1 [New](./todos/a.md)"
+
+        def call():
+            return copy_title(thread, "todos/a.md")
+
+    fail_write("README.md")
+    with pytest.raises(OSError):
+        call()
+    assert line not in listed(folder)
+    call()
+    assert line in listed(folder)
+
+
+def test_repeating_a_removal_finishes_the_readme(
+    thread, folder, put, writes, fail_write, refused
+):
+    todo_file(thread, put, "x\n")
+    fail_write("README.md")
+    with pytest.raises(OSError):
+        remove_row(thread, "T1")
+    assert "- T1 [Old]" in listed(folder)
+    writes.clear()
+    assert remove_row(thread, "T1") == Changed()
+    assert writes == ["README.md"]
+    assert "- T1 [Old]" not in listed(folder)
+    with refused("NO_SUCH_ENTRY"):
+        remove_row(thread, "T1")
+
+
+@pytest.mark.parametrize("finish", ["retire", "bring back"])
+def test_pointing_moves_every_copy_of_a_row(
+    thread, folder, put, writes, fail_write, finish
+):
+    """A retire that stopped partway, and then a file moved outside the tools."""
+    list_artifact(thread, put("artifacts/a.md", "x\n"), "Plan")
+    fail_write("artifacts-index.md")
+    with pytest.raises(OSError):
+        retire(thread, "A1", "stale")
+    (folder / "artifacts/a.md").rename(folder / "artifacts/b.md")
+    writes.clear()
+    point_at(thread, "A1", "artifacts/b.md")
+    # The file that counts is written last.
+    assert writes == ["artifacts-retired.md", "artifacts-index.md"]
+    if finish == "retire":
+        retire(thread, "A1", "stale")
+    else:
+        bring_back(thread, "A1")
+    entry = find_label(thread, "A1")
+    assert entry.row.link == "./artifacts/b.md"
+    assert entry.place == ("retired" if finish == "retire" else "live")
+
+
+def test_a_rename_that_meets_a_write_of_the_file(thread, folder, put, monkeypatch):
+    todo_file(thread, put, titled("title: Old"))
+    original = _Commands.frontmatter
+
+    def written_after_the_read(docs, key, *args, **kwargs):
+        found = original(docs, key, *args, **kwargs)
+        put("todos/a.md", titled("title: Old") + "More.\n")
+        return found
+
+    monkeypatch.setattr(_Commands, "frontmatter", written_after_the_read)
+    with pytest.raises(Refused) as info:
+        rename(thread, "T1", "New")
+    assert info.value.code == "STALE"
+    assert find_label(thread, "T1").row.title == "Old"
+    assert (folder / "todos/a.md").read_text() == titled("title: Old") + "More.\n"
