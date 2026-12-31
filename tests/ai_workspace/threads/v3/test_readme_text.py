@@ -150,3 +150,52 @@ def test_status_items_are_stripped():
 ])
 def test_status_items_that_are_refused(recently, up_next, code, details):
     assert refusal(lambda: checked_items(recently, up_next)) == (code, details)
+
+
+# A hand-written section quoting a README, with headings and a rule in a fence.
+FENCED = (
+    "## Mine\n\n{fence}markdown\n## Status\n## Todos\n## About\n---\n\n**Indexes**: y\n"
+    "{fence}\nmy notes\n\n"
+)
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~", "  ```"])
+@pytest.mark.parametrize("change", [
+    lambda t: with_todos(t, []),
+    lambda t: with_status(t, ["a"], []),
+    lambda t: with_about(t, "new"),
+])
+def test_headings_in_a_fence_are_not_sections(fence, change):
+    mine = FENCED.format(fence=fence)
+    text = README.replace("## Mine\n\nkept  \n\n\n", mine)
+    after = change(text)
+    assert after != text
+    assert mine in after
+    assert change(after) == after
+
+
+def test_a_missing_section_is_not_added_inside_a_fence():
+    text = "# Thread: t\n\n" + FENCED.format(fence="```")
+    assert with_about(text, "a") == text + "## About\n\na\n"
+    assert section(text, "Status") == ""
+
+
+def test_a_fence_in_a_section_is_replaced_with_it():
+    text = "## Status\n\n```\n## quoted\n---\n```\n\n## Mine\n\nkept\n"
+    assert with_status(text, ["a"], []) == (
+        "## Status\n\n**Recently**\n- a\n\n**Up next**\n- None\n\n## Mine\n\nkept\n")
+
+
+def test_a_fence_that_is_never_closed_hides_nothing():
+    text = "## Mine\n\n```\nstray\n\n## About\n\nold\n"
+    assert with_about(text, "new") == "## Mine\n\n```\nstray\n\n## About\n\nnew\n"
+
+
+def test_an_about_may_hold_a_closed_fence():
+    assert checked_about("Run:\n```\nmake\n```") == "Run:\n```\nmake\n```"
+
+
+@pytest.mark.parametrize("line", ["```", "~~~ sh"])
+def test_an_about_cannot_leave_a_fence_open(line):
+    assert refusal(lambda: checked_about(f"a\n{line}\nb")) == (
+        "ABOUT_UNREPRESENTABLE", {"line": line})

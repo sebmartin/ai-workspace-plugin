@@ -2,7 +2,9 @@
 
 A section runs from its `## Name` line to the next `## ` heading, a line of
 `---`, or the end of the text. Replacing one leaves the rest of the text as it
-was. The text uses `\n` for its line endings, as storage gives it.
+was. The text uses `\\n` for its line endings, as storage gives it.
+
+A line inside a fenced code block is never a heading, a rule or a header line.
 """
 
 import re
@@ -23,14 +25,38 @@ _LAST_SESSION = re.compile(r"(?m)^\*\*Last Session\*\*:.*$")
 _STARTED_LINE = re.compile(r"(?m)^\*\*Started\*\*:.*$")
 # A line of About that would read as a heading or end the section early.
 _HEADING_OR_RULE = re.compile(r"#{1,6}[ \t]|---[ \t]*$")
+# A line that opens a fenced code block. Backticks take no backtick after them.
+_FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+
+
+def _unfenced(text: str) -> str:
+    """`text` with every fenced code block blanked, so positions don't move.
+
+    A fence that is never closed is read as ordinary text. Reading it as a block
+    to the end would hide every section below a stray line of backticks.
+    """
+    lines = text.split("\n")
+    at = 0
+    while at < len(lines):
+        if opened := _FENCE.match(lines[at]):
+            mark = opened[1]
+            closing = re.compile(rf" {{0,3}}{mark[0]}{{{len(mark)},}}[ \t]*$")
+            for end in range(at + 1, len(lines)):
+                if closing.match(lines[end]):
+                    lines[at : end + 1] = [" " * len(line) for line in lines[at : end + 1]]
+                    at = end
+                    break
+        at += 1
+    return "\n".join(lines)
 
 
 def _spans(text: str, name: str) -> list[tuple[int, int, int]]:
     """`(start, body, end)` of every section called `name`."""
     heading = re.compile(rf"(?m)^##[ \t]+{re.escape(name)}[ \t]*$")
     spans = []
-    for found in heading.finditer(text):
-        after = _SECTION_END.search(text, found.end())
+    bare = _unfenced(text)
+    for found in heading.finditer(bare):
+        after = _SECTION_END.search(bare, found.end())
         spans.append((found.start(), found.end(), after.start() if after else len(text)))
     return spans
 
@@ -62,7 +88,7 @@ def _replaced(text: str, name: str, body: str) -> str:
     if span:
         start, _, end = span
     else:
-        footer = _INDEXES_LINE.search(text)
+        footer = _INDEXES_LINE.search(_unfenced(text))
         start = end = footer.start() if footer else len(text)
         before = text[:start]
         # A blank line goes between the new heading and what is above it.
@@ -142,8 +168,11 @@ def checked_about(about: str) -> str:
     words = len(about.split())
     if words > MAX_ABOUT_WORDS:
         raise ThreadRefused(Code.ABOUT_TOO_LONG, limit=MAX_ABOUT_WORDS, words=words)
-    for line in about.splitlines():
-        if _HEADING_OR_RULE.match(line):
+    lines = about.splitlines()
+    # A fence left open could pair with one further down and hide what is between.
+    bare = _unfenced("\n".join(lines)).split("\n")
+    for line, outside in zip(lines, bare, strict=True):
+        if _HEADING_OR_RULE.match(line) or _FENCE.match(outside):
             raise ThreadRefused(Code.ABOUT_UNREPRESENTABLE, line=line)
     return about
 
@@ -160,10 +189,11 @@ def with_last_session(text: str, day: date) -> str:
     as it is.
     """
     line = f"**Last Session**: {day.isoformat()}"
-    first = _FIRST_SECTION.search(text)
+    bare = _unfenced(text)
+    first = _FIRST_SECTION.search(bare)
     header_end = first.start() if first else len(text)
-    if found := _LAST_SESSION.search(text, 0, header_end):
+    if found := _LAST_SESSION.search(bare, 0, header_end):
         return text[: found.start()] + line + text[found.end() :]
-    if found := _STARTED_LINE.search(text, 0, header_end):
+    if found := _STARTED_LINE.search(bare, 0, header_end):
         return text[: found.end()] + "\n" + line + text[found.end() :]
     return text
